@@ -1,0 +1,27 @@
+# TRINETRA V0.5 — ANPR Plate Detector Training Configuration
+
+# Dataset
+dataset: data/anpr/iurs_yolo/dataset.yaml
+
+# Base Model
+model: models/detection/yolo11n.pt
+
+# Training Hyperparameters
+imgsz: 640
+epochs: 10
+batch: 16
+device: 0
+seed: 42
+patience: 3
+workers: 4
+
+# Optimization & Regularization
+optimizer: auto
+lr0: 0.01
+lrf: 0.01
+warmup_epochs: 1.0
+
+# Export & Output
+project: outputs/anpr/training
+name: yolo11n_plate_detector
+export_path: models/anpr/plate_detector.pt

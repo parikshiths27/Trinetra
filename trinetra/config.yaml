@@ -1,0 +1,49 @@
+# TRINETRA V0.3 Configuration
+model:
+  path: "models/detection/yolo11n.pt"
+  confidence: 0.35
+  device: "auto"  # "auto", "cuda", or "cpu"
+  # V0.3: inference image size — passed directly to YOLO at runtime.
+  # Higher values (960, 1280) may improve small/distant-object detection
+  # but increase computational cost (lower FPS). CLI: --imgsz <N>
+  imgsz: 640
+  target_classes:
+    - "person"
+    - "car"
+    - "motorcycle"
+    - "bus"
+    - "truck"
+    - "bicycle"
+    - "dog"
+    - "cat"
+    - "horse"
+    - "cow"
+    - "bird"
+
+tracker:
+  track_activation_threshold: 0.25
+  # V0.3: lost_track_buffer — number of frames a lost track remains alive
+  # before being permanently removed from the tracker's internal state.
+  # At ~24 FPS: 30 ≈ 1.25s (baseline), 60 ≈ 2.5s, 90 ≈ 3.75s.
+  # Larger values allow temporarily missed detections to recover their
+  # original track ID but do NOT guarantee correct identity association.
+  # CLI: --track-buffer <N>
+  lost_track_buffer: 30
+  minimum_matching_threshold: 0.8
+
+zone:
+  # Default polygonal restricted zone (pixel coords for 1280x720)
+  polygon:
+    - [200, 200]
+    - [1080, 200]
+    - [1080, 650]
+    - [200, 650]
+
+event:
+  debounce_seconds: 1.2  # Time-based confirmation window in seconds
+  stale_track_timeout: 30  # Remove tracks unobserved for this many frames
+  trajectory_history_len: 15  # Rolling trajectory buffer per active track
+
+output:
+  video_path: "outputs/result.mp4"
+  events_path: "outputs/events.json"

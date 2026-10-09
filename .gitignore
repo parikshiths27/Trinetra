@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing & IDE
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+
+# YOLO & Models
+*.pt
+*.pt.*
+*.onnx
+*.engine
+*.weights
+models/**/weights/
+models/**/.cache/
+!models/**/.gitkeep
+!models/.gitkeep
+
+# Data & Datasets
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/annotations/*
+!data/annotations/.gitkeep
+data/anpr/*
+!data/anpr/.gitkeep
+!data/anpr/fixtures/
+!data/anpr/fixtures/create_fixtures.py
+data/anpr/fixtures/*.jpg
+data/anpr/fixtures/*.png
+
+# Outputs & Artifacts
+outputs/*
+!outputs/.gitkeep
+
+# Caches & Tags
+*.cache
+CACHEDIR.TAG
+.cache/
