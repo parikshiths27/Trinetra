@@ -1,12 +1,9 @@
-# Python
+# Python & Bytecode
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
-env/
-venv/
-.venv/
 build/
 develop-eggs/
 dist/
@@ -23,14 +20,57 @@ wheels/
 .installed.cfg
 *.egg
 
-# Testing & IDE
+# Virtual Environments
+env/
+venv/
+.venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Environment Variables & Secrets
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.cert
+*.crt
+secrets/
+
+# Testing & Coverage
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
+
+# IDE & Editor Configuration
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
 
-# YOLO & Models
+# Operating System Metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Training, Experiment Runs & Logging
+runs/
+wandb/
+*.log
+
+# Video & Media Recordings (Surveillance footage & raw captures)
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.flv
+*.wmv
+*.webm
+
+# AI Models & Weights
 *.pt
 *.pt.*
 *.onnx
@@ -55,7 +95,7 @@ data/anpr/*
 data/anpr/fixtures/*.jpg
 data/anpr/fixtures/*.png
 
-# Outputs & Artifacts
+# Outputs & Generated Artifacts
 outputs/*
 !outputs/.gitkeep
 
