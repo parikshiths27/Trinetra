@@ -1,0 +1,234 @@
+"""Frame-level live integration using the existing detectors, tracker and fences.
+
+No camera access or model construction here: dependencies can be tested offline.
+"""
+from collections import deque
+from datetime import datetime, timezone
+import time
+
+import cv2
+import numpy as np
+
+from trinetra.anpr.video_diagnostic import is_vehicle_class
+from trinetra.events.event_logger import IntrusionEventLogger
+from trinetra.zones.virtual_fence import PolygonVirtualFence, compute_reference_point
+
+
+class RunningMetric:
+    def __init__(self):
+        self.count = 0
+        self.total = 0.0
+        self.maximum = 0.0
+        self.recent = deque(maxlen=120)
+
+    def add(self, value):
+        value = float(value)
+        self.count += 1
+        self.total += value
+        self.maximum = max(self.maximum, value)
+        self.recent.append(value)
+
+    def report(self):
+        return {"samples": self.count, "mean": round(self.total / self.count, 3) if self.count else None,
+                "max": round(self.maximum, 3) if self.count else None,
+                "recent_p95": round(float(np.percentile(self.recent, 95)), 3) if self.recent else None}
+
+
+class LiveEngine:
+    def __init__(self, detector, tracker, polygon, vehicle_detector=None, vehicle_tracker=None,
+                 anpr=None, debounce=1.2, max_gap=1.0, anpr_interval=1.0, cache_ttl=3.0,
+                 max_anpr_tracks=2, max_tracks=128, event_sink=None):
+        self.detector, self.tracker = detector, tracker
+        self.vehicle_detector, self.vehicle_tracker = vehicle_detector, vehicle_tracker
+        self.anpr = anpr
+        self.polygon = polygon  # normalized coordinates, scaled on resolution changes
+        self.max_gap, self.anpr_interval, self.cache_ttl = max_gap, anpr_interval, cache_ttl
+        self.max_anpr_tracks, self.max_tracks = max_anpr_tracks, max_tracks
+        self.event_sink = event_sink or (lambda kind, event: None)
+        self.logger = IntrusionEventLogger(debounce_seconds=debounce, is_live_stream=True,
+                                          max_events=256, trajectory_history_len=15)
+        self.frames = 0
+        self.epoch = 0
+        self.previous_time = None
+        self.shape = None
+        self.zone = None
+        self.positions = {}
+        self.last_attempt = {}
+        self.plate_cache = {}
+        self.metrics = {name: RunningMetric() for name in (
+            "object_inference_ms", "vehicle_inference_ms", "anpr_ms", "pipeline_ms", "frame_age_ms")}
+        self.anpr_errors = 0
+        self.anpr_batches = 0
+        self.plate_observations = 0
+        self.ocr_readings = 0
+        self.detector_observations = 0
+        self.crossings = 0
+        self.track_overflow = 0
+        self.current_tracks = []
+
+    def reset_tracking(self, reason):
+        for tracker in (self.tracker, self.vehicle_tracker):
+            if tracker is not None:
+                tracker.reset()
+        self.epoch += 1
+        self.logger.clear_tracking()
+        self.positions.clear()
+        self.last_attempt.clear()
+        self.plate_cache.clear()
+        self.event_sink("status", {"event_type": "TRACKING_RESET", "reason": reason,
+                                   "epoch": self.epoch, "timestamp": datetime.now(timezone.utc).isoformat()})
+
+    def _detect_track(self, frame, detector, tracker, vehicle=False):
+        if detector is None:
+            return []
+        start = time.perf_counter()
+        detections = detector.detect(frame)
+        name = "vehicle_inference_ms" if vehicle else "object_inference_ms"
+        self.metrics[name].add((time.perf_counter() - start) * 1000)
+        if not vehicle and self.vehicle_detector is not None and len(detections):
+            names = detections.data.get("class_name", ["object"] * len(detections))
+            detections = detections[np.array([not is_vehicle_class(str(n)) for n in names])]
+        # Bound tracker/state costs in crowded scenes by keeping top confidence detections.
+        if len(detections) > self.max_tracks:
+            self.track_overflow += len(detections) - self.max_tracks
+            detections = detections[np.argsort(detections.confidence)[-self.max_tracks:]]
+        self.detector_observations += len(detections)
+        tracked = tracker.update(detections)  # Empty updates age ByteTrack tracks too.
+        items = []
+        if tracked.tracker_id is not None:
+            for i, tid in enumerate(tracked.tracker_id):
+                items.append({"track_id": self.epoch * 1_000_000 + int(tid) * 2 + int(vehicle),
+                              "bbox": tuple(float(v) for v in tracked.xyxy[i]),
+                              "confidence": float(tracked.confidence[i]),
+                              "class_name": str(tracked.data.get("class_name", ["object"] * len(tracked))[i]),
+                              "vehicle": vehicle})
+        return items
+
+    def _anpr_step(self, frame, tracks, now):
+        if self.anpr is None:
+            return
+        result = self.anpr.poll()
+        active = {t["track_id"] for t in tracks}
+        if result is not None:
+            self.metrics["anpr_ms"].add(result["milliseconds"])
+            self.anpr_errors += int(result["error"])
+            self.anpr_batches += 1
+            source_tracks = {t["track_id"]: t for t in result["tracks"]}
+            # Clear old readings even when a refresh finds no plate or unreadable text.
+            for tid in source_tracks:
+                self.plate_cache.pop(tid, None)
+            for record in result["records"]:
+                tid = record.track_id
+                if tid not in active or now - result["observed_at"] > self.cache_ttl:
+                    continue
+                box = source_tracks[tid]["bbox"]
+                px1, py1, px2, py2 = record.plate_bbox
+                x1, y1, x2, y2 = box
+                relative = ((px1 - x1) / max(1, x2 - x1), (py1 - y1) / max(1, y2 - y1),
+                            (px2 - x1) / max(1, x2 - x1), (py2 - y1) / max(1, y2 - y1))
+                self.plate_cache[tid] = (result["observed_at"], record, relative)
+                self.plate_observations += 1
+                self.ocr_readings += bool(record.plate_text)
+                self.event_sink("anpr", record.to_dict())
+        self.plate_cache = {k: v for k, v in self.plate_cache.items()
+                            if k in active and now - v[0] <= self.cache_ttl}
+        self.last_attempt = {k: v for k, v in self.last_attempt.items() if k in active}
+        due = [t for t in tracks if t["vehicle"] and
+               now - self.last_attempt.get(t["track_id"], -float("inf")) >= self.anpr_interval]
+        due.sort(key=lambda t: self.last_attempt.get(t["track_id"], -float("inf")))
+        selected = due[:self.max_anpr_tracks]
+        if selected and self.anpr.submit(frame, selected, self.frames, now):
+            for track in selected:
+                self.last_attempt[track["track_id"]] = now
+
+    def process(self, frame, observed_at, dropped=0):
+        start = time.perf_counter()
+        if self.previous_time is not None and (observed_at - self.previous_time > self.max_gap
+                                               or observed_at <= self.previous_time):
+            self.reset_tracking("observation_gap")
+        if self.shape is not None and self.shape != frame.shape:
+            self.reset_tracking("resolution_changed")
+        self.previous_time = observed_at
+        if self.shape != frame.shape:
+            h, w = frame.shape[:2]
+            self.zone = PolygonVirtualFence([(x * (w - 1), y * (h - 1)) for x, y in self.polygon])
+            self.shape = frame.shape
+        self.frames += 1
+        tracks = self._detect_track(frame, self.detector, self.tracker)
+        tracks += self._detect_track(frame, self.vehicle_detector, self.vehicle_tracker, vehicle=True)
+        self.current_tracks = tracks
+        ids = {t["track_id"] for t in tracks}
+        self.logger.retain_visible_alerts(ids)
+        for track in tracks:
+            tid = track["track_id"]
+            point = compute_reference_point(track["bbox"])
+            inside = self.zone.contains_point(point)
+            if tid in self.positions and self.positions[tid] != inside:
+                self.crossings += 1
+                self.event_sink("crossing", {"event_type": "ZONE_ENTRY" if inside else "ZONE_EXIT",
+                    "track_id": tid, "object_class": track["class_name"], "frame_number": self.frames,
+                    "reference_point": list(point), "timestamp": datetime.now(timezone.utc).isoformat()})
+            self.positions[tid] = inside
+            event = self.logger.update_track(tid, point, inside, self.frames, track["class_name"],
+                                             track["confidence"], observation_time=observed_at)
+            if event:
+                self.event_sink("intrusion", event)
+        # Only adjacent observed positions count as crossings; no invented exit on loss.
+        self.positions = {k: v for k, v in self.positions.items() if k in ids}
+        self.logger.cleanup_stale_tracks(self.frames)
+        self._anpr_step(frame, tracks, observed_at)
+        output = self.zone.draw(frame.copy(), self.logger.is_active_intrusion())
+        for track in tracks:
+            tid = track["track_id"]
+            x1, y1, x2, y2 = [int(v) for v in track["bbox"]]
+            intruding = tid in self.logger._currently_intruding_track_ids
+            color = (0, 0, 255) if intruding else ((255, 190, 0) if track["vehicle"] else (0, 220, 100))
+            cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
+            label = f'{track["class_name"]} #{tid} {track["confidence"]:.2f}'
+            cv2.putText(output, label, (max(0, x1), max(55, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1)
+            point = compute_reference_point(track["bbox"])
+            cv2.circle(output, point, 3, color, -1)
+            history = self.logger.get_track_history(tid)
+            if len(history) > 1:
+                cv2.polylines(output, [np.array([p for _, p in history], dtype=np.int32)], False, color, 1)
+            if tid in self.plate_cache:
+                stamp, record, rel = self.plate_cache[tid]
+                a, b, c, d = rel
+                # Last observed plate location projected onto the current vehicle
+                # crop, explicitly marked as cached rather than a fresh detection.
+                box = (int(x1 + a * (x2 - x1)), int(y1 + b * (y2 - y1)),
+                       int(x1 + c * (x2 - x1)), int(y1 + d * (y2 - y1)))
+                cv2.rectangle(output, box[:2], box[2:], (0, 230, 255), 1)
+                text = record.plate_text or "unreadable"
+                cv2.putText(output, f'{text} [last {observed_at-stamp:.1f}s]', (max(0, x1), min(output.shape[0]-5, y2+15)),
+                            cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 230, 255), 1)
+        elapsed = time.perf_counter() - start
+        age = max(0.0, time.perf_counter() - observed_at)
+        self.metrics["pipeline_ms"].add(elapsed * 1000)
+        self.metrics["frame_age_ms"].add(age * 1000)
+        cv2.rectangle(output, (0, 0), (output.shape[1], 48), (20, 20, 20), -1)
+        fps = 1000 / max(0.001, self.metrics["pipeline_ms"].total / self.frames)
+        cv2.putText(output, f'TRINETRA | process {fps:.1f} FPS | {elapsed*1000:.0f} ms | drops {dropped}',
+                    (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1)
+        alert = "INTRUSION" if self.logger.is_active_intrusion() else "monitoring"
+        cv2.putText(output, f'{alert} | tracks {len(tracks)} | events {self.logger.total_events} | age {age*1000:.0f} ms',
+                    (8, 38), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 120, 255) if alert == "INTRUSION" else (220,220,220), 1)
+        return output
+
+    def finish_anpr(self):
+        if self.anpr is None:
+            return True
+        clean = self.anpr.close()
+        # Drain the final completed result. A closed worker rejects any submit
+        # attempt before touching the frame, so no further inference is started.
+        self._anpr_step(None, self.current_tracks, time.perf_counter())
+        return clean
+
+    def summary(self):
+        return {"frames_processed": self.frames, "intrusion_events": self.logger.total_events,
+                "crossings": self.crossings, "tracking_resets": self.epoch,
+                "detection_observations": self.detector_observations,
+                "anpr_batches": self.anpr_batches, "anpr_errors": self.anpr_errors,
+                "plate_observations": self.plate_observations, "nonempty_ocr_readings": self.ocr_readings,
+                "detections_discarded_by_limit": self.track_overflow,
+                "metrics": {k: v.report() for k, v in self.metrics.items()}}

@@ -289,7 +289,7 @@ def main():
     print("TRINETRA V0.3 — Small-Object & Tracking Optimization Pipeline")
     print("=" * 60)
     print(f"Source Type      : {source_type_label}")
-    print(f"Source Target    : {args.source}")
+    print(f"Source Target    : {'[network source hidden]' if is_stream else args.source}")
     print(f"Evaluation Mode  : {'ENABLED' if is_eval_mode else 'DISABLED'}")
     if eval_dir:
         print(f"Evaluation Dir   : {eval_dir}")
@@ -308,7 +308,8 @@ def main():
     try:
         source = create_video_source(args.source)
     except Exception as e:
-        sys.stderr.write(f"\n[ERROR] Failed to initialize video source: {e}\n\n")
+        detail = "Check network, credentials and decoder support." if is_stream else str(e)
+        sys.stderr.write(f"\n[ERROR] Failed to initialize video source: {detail}\n\n")
         sys.exit(1)
 
     fps = source.get_fps()

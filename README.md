@@ -173,6 +173,11 @@ pip install -r requirements.txt
 
 ## Usage Guide
 
+For the bounded RTSP surveillance, vehicle/ANPR, and unified live workflows, see
+[Live surveillance integration](docs/LIVE_SURVEILLANCE.md). The live runner uses
+the existing CUDA interpreter for inference and `.venv-rtsp` for its GUI viewer.
+Physical-camera AI validation and live performance measurements are pending.
+
 ### 1. Perimeter Surveillance & Virtual Fencing
 
 Run intrusion detection on a recorded video:

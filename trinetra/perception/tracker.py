@@ -66,9 +66,6 @@ class ByteTrackTracker:
         Returns:
             sv.Detections: Detections updated with persistent tracker_id array.
         """
-        if len(detections) == 0:
-            return detections
-
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=FutureWarning)
             tracked_detections = self.tracker.update_with_detections(detections)

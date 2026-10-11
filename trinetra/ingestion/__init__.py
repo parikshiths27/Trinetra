@@ -23,7 +23,7 @@ def is_webcam_specifier(source: str) -> bool:
     return False
 
 
-def create_video_source(source: str) -> VideoSource:
+def create_video_source(source: str, **network_options) -> VideoSource:
     """Factory creating appropriate VideoSource instance or rejecting invalid/unsupported sources.
 
     Args:
@@ -44,7 +44,7 @@ def create_video_source(source: str) -> VideoSource:
         )
 
     if is_network_stream(source):
-        return RTSPVideoSource(source)
+        return RTSPVideoSource(source, **network_options)
 
     # Otherwise treated as a local video file
     return FileVideoSource(source)

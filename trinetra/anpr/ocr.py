@@ -31,9 +31,11 @@ class EasyOCRProvider(OCRProvider):
         self,
         languages: Optional[List[str]] = None,
         gpu: bool = False,
+        download_enabled: bool = True,
     ):
         self.languages = languages or ["en"]
         self.gpu = gpu
+        self.download_enabled = download_enabled
         self._reader = None  # Lazy initialization
 
     @property
@@ -47,7 +49,8 @@ class EasyOCRProvider(OCRProvider):
                     "EasyOCR is required for the EasyOCRProvider. "
                     "Install it with: pip install easyocr"
                 ) from exc
-            self._reader = easyocr.Reader(self.languages, gpu=self.gpu)
+            self._reader = easyocr.Reader(self.languages, gpu=self.gpu,
+                                         download_enabled=self.download_enabled)
         return self._reader
 
     def read(self, image: np.ndarray) -> OCRResult:

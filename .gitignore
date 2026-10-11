@@ -24,6 +24,7 @@ wheels/
 env/
 venv/
 .venv/
+.venv-rtsp/
 ENV/
 env.bak/
 venv.bak/

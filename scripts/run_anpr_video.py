@@ -42,6 +42,8 @@ def parse_args() -> argparse.Namespace:
         description="TRINETRA V0.5.4 — Generic Video ANPR Diagnostic Pipeline",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--live", action="store_true",
+                        help="Use RTSP_URL with the live ANPR runner; see --live --help for live options.")
 
     parser.add_argument(
         "--source",
@@ -137,7 +139,15 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    if "--live" in sys.argv[1:]:
+        from scripts.run_live import main as live_main
+        live_args = [arg for arg in sys.argv[1:] if arg != "--live"]
+        return live_main(live_args + ["--mode", "anpr"])
     args = parse_args()
+    from trinetra.ingestion import is_network_stream
+    if is_network_stream(args.source):
+        print("For live ANPR use --live and set RTSP_URL. Run --live --help for options.", file=sys.stderr)
+        return 1
 
     # Verify input source file exists
     if not os.path.exists(args.source):

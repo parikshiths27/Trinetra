@@ -10,17 +10,35 @@ class RTSPVideoSource(VideoSource):
 
     VALID_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://")
 
-    def __init__(self, stream_url: str):
+    def __init__(self, stream_url: str, open_timeout_ms=None, read_timeout_ms=None):
         self.stream_url = stream_url.strip()
         if not any(self.stream_url.lower().startswith(scheme) for scheme in self.VALID_SCHEMES):
             raise ValueError(
-                f"Invalid stream URL '{stream_url}'. Supported schemes: {', '.join(self.VALID_SCHEMES)}"
+                f"Invalid stream URL. Supported schemes: {', '.join(self.VALID_SCHEMES)}"
             )
 
-        self.cap = cv2.VideoCapture(self.stream_url)
+        self.cap = None
+        try:
+            if open_timeout_ms is None and read_timeout_ms is None:
+                self.cap = cv2.VideoCapture(self.stream_url)
+            else:
+                params = []
+                for name, value in (("CAP_PROP_OPEN_TIMEOUT_MSEC", open_timeout_ms),
+                                    ("CAP_PROP_READ_TIMEOUT_MSEC", read_timeout_ms)):
+                    if value is not None:
+                        if not hasattr(cv2, name) or int(value) <= 0:
+                            raise ValueError("Unsupported or invalid capture timeout")
+                        params.extend([getattr(cv2, name), int(value)])
+                self.cap = cv2.VideoCapture()
+                self.cap.open(self.stream_url, cv2.CAP_FFMPEG, params)
+        except Exception:
+            if self.cap is not None:
+                self.cap.release()
+            raise ConnectionError("Stream open failed; check backend and timeout support.") from None
         if not self.cap.isOpened():
+            self.cap.release()
             raise ConnectionError(
-                f"Failed to connect to video stream at '{self.stream_url}'. "
+                "Failed to connect to video stream. "
                 "Verify camera IP, network connectivity, stream credentials, and availability."
             )
 

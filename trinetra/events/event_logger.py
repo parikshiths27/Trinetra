@@ -21,6 +21,7 @@ class IntrusionEventLogger:
         stale_track_timeout: int = 30,
         trajectory_history_len: int = 15,
         is_live_stream: bool = False,
+        max_events: Optional[int] = None,
     ):
         self.fps = float(fps) if fps > 0 else 25.0
         self.debounce_seconds = float(debounce_seconds)
@@ -40,14 +41,16 @@ class IntrusionEventLogger:
         self._trajectories: Dict[int, Deque[Tuple[int, Tuple[int, int]]]] = {}
 
         # Logged events
-        self.events: List[Dict[str, Any]] = []
+        self.events = [] if max_events is None else deque(maxlen=max_events)
+        self._event_count = 0
+        self._inside_since: Dict[int, float] = {}
 
         # Currently trespassing tracks in the latest frame
         self._currently_intruding_track_ids: set[int] = set()
 
     @property
     def total_events(self) -> int:
-        return len(self.events)
+        return self._event_count
 
     def is_active_intrusion(self) -> bool:
         """Returns True if at least one track is currently confirmed inside the zone."""
@@ -74,6 +77,7 @@ class IntrusionEventLogger:
         frame_number: int,
         object_class: str,
         confidence: float,
+        observation_time: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """Update spatial state and trajectory for an active track.
 
@@ -88,6 +92,12 @@ class IntrusionEventLogger:
         Returns:
             Optional[Dict[str, Any]]: Intrusion event dict if confirmed on this frame, else None.
         """
+        # Opt-in elapsed-time debounce for live frames; file callers retain the
+        # existing consecutive-frame algorithm. Missing observations cannot
+        # contribute to an unconfirmed live dwell interval.
+        if observation_time is not None and self._last_seen_frame.get(track_id) != frame_number - 1:
+            self._inside_since.pop(track_id, None)
+            self._inside_counters[track_id] = 0
         # 1. Update last observed frame
         self._last_seen_frame[track_id] = frame_number
 
@@ -110,7 +120,12 @@ class IntrusionEventLogger:
                 self._inside_counters[track_id] += 1
 
                 # Check if confirmation threshold reached
-                if self._inside_counters[track_id] >= self.frames_required:
+                if observation_time is None:
+                    confirmed = self._inside_counters[track_id] >= self.frames_required
+                else:
+                    since = self._inside_since.setdefault(track_id, observation_time)
+                    confirmed = observation_time - since >= self.debounce_seconds
+                if confirmed:
                     # Transition to INSIDE
                     self._states[track_id] = TrackState.INSIDE
                     self._currently_intruding_track_ids.add(track_id)
@@ -128,11 +143,13 @@ class IntrusionEventLogger:
                         trajectory=traj_points,
                     )
                     self.events.append(event_emitted)
+                    self._event_count += 1
             else:
                 # Object is already confirmed INSIDE — keep active, do NOT re-trigger event
                 self._currently_intruding_track_ids.add(track_id)
         else:
             # Object is OUTSIDE zone
+            self._inside_since.pop(track_id, None)
             if current_state == TrackState.INSIDE:
                 # Transition back to OUTSIDE
                 self._states[track_id] = TrackState.OUTSIDE
@@ -145,6 +162,17 @@ class IntrusionEventLogger:
                 self._currently_intruding_track_ids.discard(track_id)
 
         return event_emitted
+
+    def clear_tracking(self) -> None:
+        """Forget identity/dwell state after discontinuity, retaining event history."""
+        for mapping in (self._states, self._inside_counters, self._inside_since,
+                        self._last_seen_frame, self._trajectories):
+            mapping.clear()
+        self._currently_intruding_track_ids.clear()
+
+    def retain_visible_alerts(self, track_ids) -> None:
+        """Do not draw a live alert for a target absent from the current frame."""
+        self._currently_intruding_track_ids.intersection_update(track_ids)
 
     def get_all_recent_trajectories(self) -> List[Dict[str, Any]]:
         """Return rolling trajectory history for all tracked targets currently in memory."""
@@ -168,6 +196,7 @@ class IntrusionEventLogger:
         for t_id in stale_ids:
             self._states.pop(t_id, None)
             self._inside_counters.pop(t_id, None)
+            self._inside_since.pop(t_id, None)
             self._last_seen_frame.pop(t_id, None)
             self._trajectories.pop(t_id, None)
             self._currently_intruding_track_ids.discard(t_id)
@@ -210,5 +239,5 @@ class IntrusionEventLogger:
         """Write recorded events to a formatted JSON file."""
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(self.events, f, indent=2)
+            json.dump(list(self.events), f, indent=2)
         print(f"[TRINETRA] Saved {len(self.events)} intrusion event(s) to '{output_path}'.")
