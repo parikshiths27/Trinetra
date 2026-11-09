@@ -37,10 +37,16 @@ def capture_stream(config, channel, stopped, source_factory=None, clock=time.per
             stage = "first_frame"
             opened = clock()
             while not stopped.is_set():
+                read_started = clock()
                 ok, frame = source.read()
                 captured_at = clock()
                 if not ok or frame is None or frame.size == 0:
-                    status("first_frame_failed" if stage == "first_frame" else "read_failed")
+                    read_seconds = captured_at-read_started
+                    limit = config.get("first_frame_timeout_ms", 15000) if stage == "first_frame" else config["read_timeout_ms"]
+                    failure = "first_frame_failed" if stage == "first_frame" else "read_failed"
+                    if read_seconds >= limit/1000:
+                        failure = "first_frame_timeout" if stage == "first_frame" else "read_stall"
+                    status(failure, read_seconds=round(read_seconds, 3))
                     break
                 if frame.nbytes > 3840 * 2160 * 3:
                     status("frame_too_large")
@@ -58,9 +64,11 @@ def capture_stream(config, channel, stopped, source_factory=None, clock=time.per
             # OSError may come from the decoder or from the private transport.
             if isinstance(exc, BrokenPipeError):
                 return
-            status(stage + "_failed", error_type=type(exc).__name__)
+            failure = "open_timeout" if stage == "open" and clock()-started >= config["open_timeout_ms"]/1000 else stage + "_failed"
+            status(failure, error_type=type(exc).__name__)
         except Exception as exc:
-            status(stage + "_failed", error_type=type(exc).__name__)
+            failure = "open_timeout" if stage == "open" and clock()-started >= config["open_timeout_ms"]/1000 else stage + "_failed"
+            status(failure, error_type=type(exc).__name__)
         finally:
             if source is not None:
                 try:

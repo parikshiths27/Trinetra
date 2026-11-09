@@ -27,6 +27,7 @@ venv/
 .venv-rtsp/
 .runtime/
 .venv-sprint/
+.venv-demo/
 data/faces/
 models/face/
 ENV/

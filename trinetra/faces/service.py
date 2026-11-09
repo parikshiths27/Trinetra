@@ -1,6 +1,7 @@
 """Conservative person association and bounded asynchronous face observations."""
 import threading
 import time
+import math
 
 from trinetra.faces.gallery import Matcher
 from trinetra.ingestion.live_transport import LatestFrame
@@ -33,7 +34,7 @@ class FaceService:
     """One in-flight frame, one result slot. No backlogged inference or embeddings in logs."""
     def __init__(self, backend, matcher: Matcher, interval=1.0, ttl=3.0,
                  max_tracks=2, background=True, event_sink=None):
-        if interval <= 0 or ttl <= 0 or not 1 <= max_tracks <= 128:
+        if not all(math.isfinite(v) and v > 0 for v in (interval, ttl)) or type(max_tracks) is not int or not 1 <= max_tracks <= 128:
             raise ValueError("Invalid face scheduling bounds")
         self.backend, self.matcher = backend, matcher
         self.interval, self.ttl, self.max_tracks = interval, ttl, max_tracks
@@ -147,4 +148,8 @@ class FaceService:
 
     def summary(self):
         return dict(batches=self.batches, errors=self.errors, observations=self.observations,
-                    mean_ms=round(self.total_ms/max(1, self.batches), 3), max_ms=round(self.max_ms, 3))
+                    mean_ms=round(self.total_ms/max(1, self.batches), 3), max_ms=round(self.max_ms, 3),
+                    threshold=self.matcher.threshold, ambiguity_margin=self.matcher.margin,
+                    interval_seconds=self.interval, ttl_seconds=self.ttl, max_tracks=self.max_tracks,
+                    background=self.background, active_gallery_identities=len(self.matcher.gallery.active()),
+                    embedding_model_id=getattr(self.backend, "model_id", None) if isinstance(getattr(self.backend, "model_id", None), str) else "custom")

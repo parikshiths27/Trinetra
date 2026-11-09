@@ -23,20 +23,25 @@ class Gallery:
             if self.path.stat().st_size > 32 * 1024 * 1024:
                 raise ValueError("Gallery exceeds supported size")
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data.get("version") != 1 or not isinstance(data.get("people"), dict):
+            if (not isinstance(data, dict) or type(data.get("version")) is not int or
+                    data["version"] != 1 or not isinstance(data.get("people"), dict)):
                 raise ValueError("Unsupported gallery format")
-            if model_id is not None and model_id != data["model_id"]:
+            if model_id is not None and model_id != data.get("model_id"):
                 raise ValueError("Gallery embedding model differs; reenroll with the configured model")
-            if dimension is not None and dimension != data["dimension"]:
+            if dimension is not None and dimension != data.get("dimension"):
                 raise ValueError("Gallery embedding dimension differs")
-            self.model_id, self.dimension = data["model_id"], data["dimension"]
-            if not isinstance(self.model_id, str) or not 2 <= self.dimension <= 4096 or len(data["people"]) > 128:
+            self.model_id, self.dimension = data.get("model_id"), data.get("dimension")
+            if (not isinstance(self.model_id, str) or not self.model_id or type(self.dimension) is not int
+                    or not 2 <= self.dimension <= 4096 or len(data["people"]) > 128):
                 raise ValueError("Invalid gallery metadata")
             for identity, record in data["people"].items():
                 self.validate_id(identity)
-                if record.get("consented") is not True or not 2 <= len(record["embeddings"]) <= 32:
+                if (not isinstance(record, dict) or record.get("consented") is not True or
+                        not isinstance(record.get("embeddings"), list) or not 2 <= len(record["embeddings"]) <= 32):
                     raise ValueError("Gallery needs consent and multiple references per identity")
                 for key in ("enrolled_at", "expires_at"):
+                    if not isinstance(record.get(key), str):
+                        raise ValueError("Gallery timestamps must be ISO strings")
                     stamp = datetime.fromisoformat(record[key])
                     if stamp.tzinfo is None:
                         raise ValueError("Gallery timestamps must include timezone")

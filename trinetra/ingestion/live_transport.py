@@ -132,14 +132,19 @@ class LiveCapture:
                 if frame is None:
                     self.status = meta.get("status") if meta.get("status") in (
                         "opening", "opened", "streaming", "retry_wait", "cancelled", "first_frame_failed",
+                        "open_timeout", "first_frame_timeout", "read_stall",
                         "read_failed", "open_failed", "frame_too_large", "capture_failed") else "capture_failed"
                     self.status_at = time.perf_counter()
                     safe = {"status": self.status}
-                    for key in ("attempt", "elapsed_seconds", "open_seconds", "first_frame_seconds"):
+                    for key in ("attempt", "elapsed_seconds", "open_seconds", "first_frame_seconds", "read_seconds"):
                         value = meta.get(key)
                         if type(value) in (int, float) and np.isfinite(value):
                             safe[key] = value
                     # Exception messages, URLs and arbitrary worker fields never enter reports.
+                    if "error_type" in meta:
+                        safe["error_type"] = meta["error_type"] if meta["error_type"] in (
+                            "ConnectionError", "ImportError", "ModuleNotFoundError", "ValueError",
+                            "RuntimeError", "OSError", "TimeoutError") else "Exception"
                     self.diagnostics.append(safe)
                 else:
                     self.frames.put((meta, frame))

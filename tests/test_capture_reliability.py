@@ -116,3 +116,50 @@ def test_default_timeouts_accommodate_reported_camera_startup():
     assert args.open_timeout_ms > 10110
     assert args.first_frame_timeout_ms > 3550
     assert args.read_timeout_ms >= 5000
+
+
+@pytest.mark.parametrize("stage,expected", [("opening", "open_deadline"), ("opened", "first_frame_deadline")])
+def test_supervisor_bounds_open_and_first_frame_hangs(tmp_path, monkeypatch, stage, expected):
+    import json
+    from trinetra.engine import live_runtime
+    clock = [0.0]
+    closed = []
+    monkeypatch.setattr(live_runtime.time, "perf_counter", lambda: clock[0])
+    settings = vars(parse_args(["--mode", "surveillance", "--open-timeout-ms", "1000", "--first-frame-timeout-ms", "1000"]))
+    settings.update(output_dir=str(tmp_path), url="rtsp://private@camera/live")
+    class Frames:
+        closed = False
+        received = dropped = 0
+        def get(self, timeout):
+            clock[0] += .5
+    class Capture:
+        status = stage
+        status_at = 0
+        def __init__(self, *args): self.frames = Frames()
+        def close(self): closed.append(True)
+    engine = Mock(anpr=None, anpr_errors=0, frames=0)
+    engine.summary.return_value = {"frames_processed": 0}
+    engine.security = None
+    monitor = Mock()
+    monitor.close.return_value = {}
+    monkeypatch.setattr(live_runtime, "LiveCapture", Capture)
+    monkeypatch.setattr(live_runtime, "ResourceMonitor", lambda: monitor)
+    monkeypatch.setattr(live_runtime, "build_engine", lambda *args: engine)
+    assert live_runtime.run_session(settings) == 1
+    result = json.loads((tmp_path / "summary.json").read_text())
+    assert result["stop_reason"] == expected and closed == [True]
+    assert clock[0] < 5
+
+
+@pytest.mark.parametrize("first,expected", [(True, "first_frame_timeout"), (False, "read_stall")])
+def test_worker_reports_timed_out_reads(first, expected):
+    clock, source = [0.0], Mock()
+    def read():
+        if source.read.call_count == 1 and not first:
+            return True, np.zeros((4, 5, 3), dtype=np.uint8)
+        clock[0] += 16
+        return False, None
+    source.read.side_effect = read
+    output = io.BytesIO()
+    capture_stream(config(), output, threading.Event(), Mock(return_value=source), lambda: clock[0])
+    assert packets(output)[-1][0]["status"] == expected

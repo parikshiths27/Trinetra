@@ -9,7 +9,10 @@ import numpy as np
 
 
 def unit_vector(value, dimension: int | None = None) -> np.ndarray:
-    vector = np.asarray(value, dtype=np.float32).reshape(-1)
+    try:
+        vector = np.asarray(value, dtype=np.float32).reshape(-1)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid face embedding") from None
     if (not 2 <= vector.size <= 4096 or (dimension is not None and vector.size != dimension)
             or not np.isfinite(vector).all() or np.linalg.norm(vector) < 1e-8):
         raise ValueError("Invalid face embedding or dimension")

@@ -183,6 +183,19 @@ def test_missing_models_fail_offline(tmp_path):
         OpenCVFaceBackend(tmp_path)
 
 
+@pytest.mark.parametrize("contents", [[], {"version": True, "people": {}}, {"version": 1, "people": {}},
+    {"version": 1, "people": {}, "model_id": "test", "dimension": "128"}])
+def test_corrupted_gallery_fails_as_validation_error(tmp_path, contents):
+    path = tmp_path / "corrupted.json"
+    path.write_text(json.dumps(contents))
+    with pytest.raises(ValueError):
+        Gallery(path)
+
+
+def test_non_numeric_embedding_is_a_rejection_not_an_exception(gallery):
+    assert Matcher(gallery).match({"not": "an embedding"})["reason"] == "invalid_embedding"
+
+
 def test_quality_checks_reject_small_blurry_and_missing_embedding(tmp_path):
     # Exercise real adapter gates with stub model objects; no model or camera.
     (tmp_path / "face_detection_yunet_2023mar.onnx").write_bytes(b"test")
