@@ -41,6 +41,7 @@ from trinetra.ingestion import (
 from trinetra.perception.detector import YOLODetector
 from trinetra.perception.tracker import ByteTrackTracker
 from trinetra.zones.virtual_fence import PolygonVirtualFence
+from trinetra.zones.configuration import add_monitoring_args, monitoring_mode, resolve_polygon
 
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "trinetra", "config.yaml")
@@ -109,7 +110,7 @@ def main():
         "--zone",
         type=str,
         default=None,
-        help="JSON string or file path defining restricted zone polygon coordinates: '[[x1,y1],[x2,y2],...]'.",
+        help="Legacy JSON string/file of original-frame pixel vertices; requires --camera-fixed. Prefer --zone-config.",
     )
     parser.add_argument(
         "--device",
@@ -196,7 +197,12 @@ def main():
         ),
     )
 
+    add_monitoring_args(parser)
     args = parser.parse_args()
+    try:
+        args.monitoring_mode = monitoring_mode(args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Reject webcam early with clear message
     if is_webcam_specifier(args.source):
@@ -211,7 +217,6 @@ def main():
     config = load_config(args.config)
     model_cfg = config.get("model", {})
     tracker_cfg = config.get("tracker", {})
-    zone_cfg = config.get("zone", {})
     event_cfg = config.get("event", {})
     output_cfg = config.get("output", {})
 
@@ -321,26 +326,16 @@ def main():
           f"({total_frames if total_frames > 0 else 'Stream'} frames)")
 
     # 2. Initialize Virtual Fence
-    if args.zone:
-        try:
-            poly_points = parse_zone_arg(args.zone)
-            print(f"[TRINETRA] User-defined zone configured with {len(poly_points)} vertices.")
-            print("[TRINETRA] NOTE: Polygon zone coordinates are pixel-resolution dependent.")
-        except Exception as e:
-            sys.stderr.write(f"[ERROR] Failed to parse --zone argument: {e}\n")
-            sys.exit(1)
-    else:
-        print("[TRINETRA] NOTE: No explicit --zone specified. Scaling default zone to resolution.")
-        raw_poly = zone_cfg.get("polygon", [[200, 200], [1080, 200], [1080, 650], [200, 650]])
-        poly_points = [
-            (
-                float(p[0]) * (width / 1280.0) if width > 0 else float(p[0]),
-                float(p[1]) * (height / 720.0) if height > 0 else float(p[1]),
-            )
-            for p in raw_poly
-        ]
-
-    virtual_fence = PolygonVirtualFence(polygon=poly_points, name="Surveillance Restricted Zone")
+    try:
+        poly_points = resolve_polygon(args, (width, height))
+    except (ValueError, OSError) as exc:
+        source.release()
+        parser.error(str(exc))
+    virtual_fence = (PolygonVirtualFence(polygon=poly_points, name="Surveillance Restricted Zone")
+                     if poly_points is not None else None)
+    print(f"[TRINETRA] Monitoring mode: {args.monitoring_mode}")
+    if virtual_fence:
+        print("[TRINETRA] Fixed view required. Stop and reselect after camera movement or scene changes.")
 
     # 3. Initialize Perception & Event Logging
     detector = YOLODetector(
@@ -367,7 +362,7 @@ def main():
     )
 
     frames_required = event_logger.frames_required
-    print(f"[TRINETRA] Zone configured with {len(poly_points)} vertices.")
+    print(f"[TRINETRA] Zone vertices: {len(poly_points) if poly_points else 0}.")
     print(f"[TRINETRA] Temporal debounce: {debounce_sec}s -> {frames_required} frame(s) at {fps:.1f} FPS.")
 
     # 4. Initialize Pipeline Engine
@@ -392,6 +387,7 @@ def main():
     if is_eval_mode and eval_dir:
         summary_path = os.path.join(eval_dir, "summary.json")
         summary_data = {
+            "monitoring_mode": stats["monitoring_mode"],
             "frames_processed": stats["frames_processed"],
             "processing_time_seconds": stats["processing_time_sec"],
             "average_processing_fps": stats["average_fps"],

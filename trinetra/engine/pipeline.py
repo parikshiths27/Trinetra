@@ -26,7 +26,7 @@ class TrinetraPipeline:
         video_source: VideoSource,
         detector: YOLODetector,
         tracker: ByteTrackTracker,
-        zone: PolygonVirtualFence,
+        zone: Optional[PolygonVirtualFence],
         event_logger: IntrusionEventLogger,
         output_video_path: Optional[str] = None,
         display_window: bool = False,
@@ -83,6 +83,9 @@ class TrinetraPipeline:
                     # End of file or stream loss
                     break
 
+                if (frame.shape[1], frame.shape[0]) != (self.width, self.height):
+                    raise ValueError("Decoded frame resolution changed; stop and reselect the zone/output dimensions")
+
                 frame_idx += 1
                 now = time.perf_counter()
                 dt = now - last_frame_time
@@ -130,6 +133,7 @@ class TrinetraPipeline:
         self.telemetry.update_events(self.logger.total_events)
 
         stats = {
+            "monitoring_mode": "polygon" if self.zone is not None else "detection-only",
             "frames_processed": frame_idx,
             "processing_time_sec": round(total_time, 2),
             "average_fps": round(avg_fps, 2),
@@ -169,7 +173,7 @@ class TrinetraPipeline:
 
                 # Bottom-center reference point
                 ref_point = compute_reference_point(box)
-                inside = self.zone.contains_point(ref_point)
+                inside = self.zone.contains_point(ref_point) if self.zone is not None else False
 
                 # Update state machine and debouncer
                 event = self.logger.update_track(
@@ -189,7 +193,8 @@ class TrinetraPipeline:
         is_any_intrusion_in_frame = self.logger.is_active_intrusion()
 
         # 2. Draw Virtual Fence overlay
-        frame = self.zone.draw(frame, is_alert=is_any_intrusion_in_frame)
+        if self.zone is not None:
+            frame = self.zone.draw(frame, is_alert=is_any_intrusion_in_frame)
 
         # 3. Draw tracked targets
         if tracked.tracker_id is not None and len(tracked.tracker_id) > 0:
@@ -240,7 +245,7 @@ class TrinetraPipeline:
         cv2.rectangle(frame, (0, 0), (self.width, 38), (20, 20, 20), -1)
 
         hud_text = (
-            f"TRINETRA V0.1 | FPS: {current_fps:4.1f} | "
+            f"TRINETRA {'POLYGON' if self.zone is not None else 'DETECTION ONLY'} | FPS: {current_fps:4.1f} | "
             f"Active Tracks: {len(active_track_ids)} | "
             f"Intrusions Logged: {self.logger.total_events}"
         )

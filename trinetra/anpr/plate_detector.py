@@ -55,14 +55,8 @@ class UltralyticsPlateDetector(PlateDetector):
         self.class_name = class_name
 
         # Determine target device
-        if device == "auto":
-            try:
-                import torch
-                self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            except ImportError:
-                self.device = "cpu"
-        else:
-            self.device = device
+        from trinetra.perception.device import resolve_device
+        self.device = resolve_device(device)
 
         self.model = self._load_model()
 

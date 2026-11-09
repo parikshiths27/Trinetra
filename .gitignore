@@ -25,6 +25,10 @@ env/
 venv/
 .venv/
 .venv-rtsp/
+.runtime/
+.venv-sprint/
+data/faces/
+models/face/
 ENV/
 env.bak/
 venv.bak/

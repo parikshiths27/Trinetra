@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "mode": "polygon",
+  "coordinates": "normalized",
+  "resolution": [
+    640,
+    480
+  ],
+  "source": {
+    "kind": "video",
+    "sha256": "82e67373f01ca707ec0275ab5e019f5504919dfb05c5ed7b2ff2ec2d362754cc"
+  },
+  "reference_frame": 30,
+  "fixed_camera": true,
+  "polygon": [
+    [
+      0.5336463223787168,
+      0.3903966597077244
+    ],
+    [
+      0.5884194053208138,
+      0.5553235908141962
+    ],
+    [
+      0.676056338028169,
+      0.826722338204593
+    ]
+  ]
+}

@@ -10,6 +10,7 @@ import numpy as np
 
 from trinetra.engine.live import LiveEngine, RunningMetric
 from trinetra.ingestion.live_transport import LiveCapture, LivePreview
+from trinetra.ingestion.live_recording import LiveRecorder, recording_metadata
 
 
 class EventFiles:
@@ -90,9 +91,9 @@ def build_engine(config, event_sink):
 
     with open("trinetra/config.yaml", encoding="utf-8") as f:
         defaults = yaml.safe_load(f)
-    device = config["device"]
-    if device != "cpu" and not torch.cuda.is_available():
-        raise RuntimeError("CUDA unavailable; explicit --device cpu required for CPU execution")
+    from trinetra.perception.device import resolve_device
+    device = resolve_device(config["device"])
+    config["resolved_device"] = device
     mode = config["mode"]
     model = None
     vehicles = None
@@ -134,23 +135,29 @@ def build_engine(config, event_sink):
         plate.detect(blank)
     if device != "cpu":
         torch.cuda.reset_peak_memory_stats()
-    polygon = config["zone"] or [(p[0]/1280, p[1]/720) for p in defaults["zone"]["polygon"]]
+    profile = config.get("zone_profile")
+    polygon = profile["polygon"] if profile else config.get("zone")
     return LiveEngine(model, tracker() if model else None, polygon,
                       vehicle_detector=vehicles, vehicle_tracker=tracker() if vehicles else None,
                       anpr=anpr, debounce=config["debounce"], max_gap=config["max_gap"],
                       anpr_interval=config["anpr_interval"], max_anpr_tracks=config["anpr_tracks"],
-                      max_tracks=config["max_tracks"], event_sink=event_sink)
+                      max_tracks=config["max_tracks"], event_sink=event_sink,
+                      zone_resolution=profile["resolution"] if profile else None)
 
 
 def run_session(config):
-    capture = preview = monitor = engine = events = None
+    capture = preview = recorder = monitor = engine = events = None
     started = first_frame = None
     stop_reason = "initialization_failed"
     stage = "models"
     stale_frames = 0
     scheduled_drops = 0
     summary = {"mode": config["mode"], "device": config["device"], "source_type": "rtsp",
-               "recording": False, "timestamp": datetime.now(timezone.utc).isoformat()}
+               "recording": config.get("save_video", False), "timestamp": datetime.now(timezone.utc).isoformat()}
+    summary["monitoring_mode"] = config.get("monitoring_mode", "polygon" if config.get("zone") else "detection-only")
+    summary["video"] = recording_metadata(summary["recording"],
+        Path(config["output_dir"]) / "annotated_live.mp4" if summary["recording"] else None,
+        config.get("video_fps", 20) if summary["recording"] else None)
     summary["settings"] = {key: config[key] for key in (
         "seconds", "confidence", "vehicle_conf", "plate_conf", "imgsz", "max_fps", "track_buffer",
         "debounce", "max_gap", "max_frame_age", "anpr_interval", "anpr_tracks", "max_tracks", "no_ocr", "zone")}
@@ -162,32 +169,55 @@ def run_session(config):
             preview = LivePreview(config["preview_python"])
             if not preview.ready.wait(10):
                 raise RuntimeError("GUI startup failed")
+        if summary["recording"]:
+            try:
+                recorder = LiveRecorder(config["output_dir"], config.get("video_fps", 20))
+            except Exception:
+                summary["video"].update(status="failed", errors=["writer_startup_failed"])
         stage = "capture"
         print("TRINETRA_READY", flush=True)
         monitor = ResourceMonitor()
-        capture = LiveCapture(config["url"], config["open_timeout_ms"], config["read_timeout_ms"])
+        capture = LiveCapture(config["url"], config["open_timeout_ms"], config["read_timeout_ms"],
+            config.get("first_frame_timeout_ms", 15000), config.get("capture_retries", 1),
+            config.get("retry_delay_seconds", 1.0))
         # Discard the caller's copy; capture already received its private configuration.
         config.pop("url", None)
         started = time.perf_counter()
         next_process = started
         last_received = started
         stop_reason = "duration_limit"
+        startup_limit = 10 + (config.get("capture_retries", 1) + 1) * (
+            (config["open_timeout_ms"] + config.get("first_frame_timeout_ms", 15000))/1000
+            + config.get("retry_delay_seconds", 1.0))
+        previous_attempt = None
         while True:
             now = time.perf_counter()
+            if (Path(config["output_dir"]) / "stop.request").exists():
+                stop_reason = "interrupted"
+                break
             if first_frame is not None and now - first_frame >= config["seconds"]:
                 break
-            if first_frame is None and now - started > config["open_timeout_ms"]/1000 + 10:
+            if first_frame is None and now - started > startup_limit:
+                stop_reason = "open_deadline"
+                break
+            phase_age = now - getattr(capture, "status_at", now)
+            if getattr(capture, "status", "starting") == "opened" and phase_age > config.get("first_frame_timeout_ms", 15000)/1000 + 2:
+                stop_reason = "first_frame_deadline"
+                break
+            if getattr(capture, "status", "starting") == "opening" and phase_age > config["open_timeout_ms"]/1000 + 2:
                 stop_reason = "open_deadline"
                 break
             if preview and preview.process.poll() is not None:
                 stop_reason = "preview_closed" if preview.process.returncode == 0 else "preview_failed"
                 break
-            if capture.frames.closed:
-                stop_reason = capture.status
-                break
             item = capture.frames.get(timeout=0.05)
             if item is None:
-                if now - last_received > config["read_timeout_ms"]/1000 + 2:
+                if capture.frames.closed:
+                    stop_reason = capture.status
+                    break
+                # Worker startup and RTSP opening use the first-frame/open
+                # deadline above. Only time an established frame stream here.
+                if first_frame is not None and getattr(capture, "status", "streaming") not in ("opening", "opened", "retry_wait") and now - last_received > config["read_timeout_ms"]/1000 + 2:
                     stop_reason = "read_deadline"
                     break
                 continue
@@ -204,7 +234,12 @@ def run_session(config):
                 continue
             next_process = now + 1/config["max_fps"]
             stage = "inference"
+            if previous_attempt is not None and previous_attempt != meta.get("attempt"):
+                engine.reset_tracking("capture_reconnected")
+            previous_attempt = meta.get("attempt")
             annotated = engine.process(frame, meta["captured_at"], capture.frames.dropped + scheduled_drops + stale_frames)
+            if recorder:
+                recorder.submit(annotated, time.perf_counter() - first_frame)
             if preview:
                 preview.show(annotated)
             stage = "capture"
@@ -219,8 +254,18 @@ def run_session(config):
     finally:
         measurement_end = time.perf_counter()
         summary["stop_reason"] = stop_reason
+        summary["resolved_device"] = config.get("resolved_device", config["device"])
+        if recorder:
+            summary["video"] = recorder.close(
+                max(0.0, measurement_end - first_frame) if first_frame is not None else 0.0)
         if capture:
             capture.close()
+            summary["capture"] = {"status": getattr(capture, "status", "unknown"),
+                "diagnostics": list(getattr(capture, "diagnostics", [])),
+                "worker_exit_code": getattr(getattr(capture, "process", None), "returncode", None),
+                "open_timeout_ms": config["open_timeout_ms"], "read_timeout_ms": config["read_timeout_ms"],
+                "first_frame_timeout_ms": config.get("first_frame_timeout_ms", 15000),
+                "capture_retries": config.get("capture_retries", 1)}
             summary.update(frames_received=capture.frames.received, overwritten_frames=capture.frames.dropped,
                            scheduled_drops=scheduled_drops, stale_frames_discarded=stale_frames)
         if preview:
@@ -230,7 +275,8 @@ def run_session(config):
             if engine.anpr:
                 summary["anpr_shutdown_clean"] = engine.finish_anpr()
             summary.update(engine.summary())
-            summary["degraded"] = engine.anpr_errors > 0 or not summary.get("anpr_shutdown_clean", True)
+            summary["degraded"] = (engine.anpr_errors > 0 or not summary.get("anpr_shutdown_clean", True)
+                                   or bool(summary["video"]["errors"]) or summary.get("fence_suspended", False))
             if summary["degraded"]:
                 summary["ok"] = False
         if first_frame is not None:
@@ -253,6 +299,9 @@ def run_session(config):
             "Frame age starts at local decode, not camera exposure. Preview paint/network latency excluded. "
             "GPU utilization/memory are device-wide; RSS is inference process only. "
             "Latency percentiles cover the latest 120 samples. OCR readings are unverified predictions.")
+        summary["video"]["pacing"] = (
+            "Constant encoded FPS; timestamp sample-and-hold of annotated frames. Repeated frames "
+            "are held observations, not new inference. Timeline starts at first received frame.")
         with (Path(config["output_dir"]) / "summary.json").open("x", encoding="utf-8") as f:
             json.dump(summary, f, indent=2)
     return 0 if summary.get("ok") else 1

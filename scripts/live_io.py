@@ -10,40 +10,85 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from trinetra.ingestion.live_transport import LatestFrame, receive_packet, send_packet
 
 
+def capture_stream(config, channel, stopped, source_factory=None, clock=time.perf_counter):
+    """One sequential connection at a time; bounded attempts and sanitized diagnostics."""
+    if source_factory is None:
+        from trinetra.ingestion import create_video_source
+        source_factory = create_video_source
+    sequence = 0
+    for attempt in range(config.get("capture_retries", 1) + 1):
+        source = None
+        stage = "open"
+        started = clock()
+        def status(value, **fields):
+            send_packet(channel, dict(kind="status", status=value, attempt=attempt + 1,
+                                     elapsed_seconds=round(clock() - started, 3), **fields))
+        if stopped.is_set():
+            status("cancelled")
+            return
+        try:
+            status("opening")
+            # OpenCV's read timeout is fixed at open. The supervisor enforces the
+            # shorter established-stream deadline after the first frame.
+            source = source_factory(config["url"], open_timeout_ms=config["open_timeout_ms"],
+                read_timeout_ms=max(config["read_timeout_ms"], config.get("first_frame_timeout_ms", 15000)),
+                probe_resolution=False)
+            status("opened", open_seconds=round(clock() - started, 3))
+            stage = "first_frame"
+            opened = clock()
+            while not stopped.is_set():
+                ok, frame = source.read()
+                captured_at = clock()
+                if not ok or frame is None or frame.size == 0:
+                    status("first_frame_failed" if stage == "first_frame" else "read_failed")
+                    break
+                if frame.nbytes > 3840 * 2160 * 3:
+                    status("frame_too_large")
+                    return
+                if stage == "first_frame":
+                    status("streaming", first_frame_seconds=round(captured_at - opened, 3))
+                stage = "read"
+                sequence += 1
+                send_packet(channel, {"kind": "frame", "width": frame.shape[1], "height": frame.shape[0],
+                    "sequence": sequence, "attempt": attempt + 1, "captured_at": captured_at}, frame.tobytes())
+            if stopped.is_set():
+                status("cancelled")
+                return
+        except (BrokenPipeError, OSError) as exc:
+            # OSError may come from the decoder or from the private transport.
+            if isinstance(exc, BrokenPipeError):
+                return
+            status(stage + "_failed", error_type=type(exc).__name__)
+        except Exception as exc:
+            status(stage + "_failed", error_type=type(exc).__name__)
+        finally:
+            if source is not None:
+                try:
+                    source.release()
+                except Exception:
+                    pass
+        if attempt < config.get("capture_retries", 1):
+            status("retry_wait")
+            if stopped.wait(config.get("retry_delay_seconds", 1.0)):
+                status("cancelled")
+                return
+
+
 def capture():
     # Capture's stdout is a binary protocol, never a log channel.
     channel = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    source = None
     stopped = threading.Event()
     try:
         config = json.loads(sys.stdin.buffer.readline())
         threading.Thread(target=lambda: (sys.stdin.buffer.read(), stopped.set()), daemon=True).start()
-        from trinetra.ingestion import create_video_source
-        source = create_video_source(config["url"], open_timeout_ms=config["open_timeout_ms"],
-                                     read_timeout_ms=config["read_timeout_ms"])
-        send_packet(channel, {"kind": "status", "status": "opened"})
-        sequence = 0
-        while not stopped.is_set():
-            ok, frame = source.read()
-            captured_at = time.perf_counter()
-            if not ok:
-                send_packet(channel, {"kind": "status", "status": "read_failed"})
-                break
-            if frame.nbytes > 3840 * 2160 * 3:
-                send_packet(channel, {"kind": "status", "status": "frame_too_large"})
-                break
-            sequence += 1
-            send_packet(channel, {"kind": "frame", "width": frame.shape[1], "height": frame.shape[0],
-                                  "sequence": sequence, "captured_at": captured_at}, frame.tobytes())
+        capture_stream(config, channel, stopped)
     except Exception:
         try:
             send_packet(channel, {"kind": "status", "status": "capture_failed"})
         except OSError:
             pass
     finally:
-        if source is not None:
-            source.release()
         channel.close()
 
 

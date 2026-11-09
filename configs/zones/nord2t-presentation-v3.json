@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "mode": "polygon",
+  "coordinates": "normalized",
+  "resolution": [
+    640,
+    480
+  ],
+  "source": {
+    "kind": "camera",
+    "id": "nord2t-presentation"
+  },
+  "reference_frame": 30,
+  "fixed_camera": true,
+  "polygon": [
+    [
+      0.4287949921752739,
+      0.1440501043841336
+    ],
+    [
+      0.4647887323943662,
+      0.9749478079331941
+    ],
+    [
+      0.10328638497652583,
+      0.9707724425887265
+    ],
+    [
+      0.08294209702660407,
+      0.1440501043841336
+    ]
+  ]
+}

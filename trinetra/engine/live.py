@@ -37,11 +37,13 @@ class RunningMetric:
 class LiveEngine:
     def __init__(self, detector, tracker, polygon, vehicle_detector=None, vehicle_tracker=None,
                  anpr=None, debounce=1.2, max_gap=1.0, anpr_interval=1.0, cache_ttl=3.0,
-                 max_anpr_tracks=2, max_tracks=128, event_sink=None):
+                 max_anpr_tracks=2, max_tracks=128, event_sink=None, zone_resolution=None):
         self.detector, self.tracker = detector, tracker
         self.vehicle_detector, self.vehicle_tracker = vehicle_detector, vehicle_tracker
         self.anpr = anpr
-        self.polygon = polygon  # normalized coordinates, scaled on resolution changes
+        self.polygon = polygon  # normalized decoded-frame coordinates; None disables fencing
+        self.zone_resolution = tuple(zone_resolution) if zone_resolution else None
+        self.fence_suspended = False
         self.max_gap, self.anpr_interval, self.cache_ttl = max_gap, anpr_interval, cache_ttl
         self.max_anpr_tracks, self.max_tracks = max_anpr_tracks, max_tracks
         self.event_sink = event_sink or (lambda kind, event: None)
@@ -148,10 +150,18 @@ class LiveEngine:
             self.reset_tracking("observation_gap")
         if self.shape is not None and self.shape != frame.shape:
             self.reset_tracking("resolution_changed")
+            if self.polygon is not None:
+                self.fence_suspended = True
+                self.zone = None
+                self.event_sink("status", {"event_type": "FENCE_SUSPENDED", "reason": "resolution_changed_reselect_zone"})
         self.previous_time = observed_at
         if self.shape != frame.shape:
             h, w = frame.shape[:2]
-            self.zone = PolygonVirtualFence([(x * (w - 1), y * (h - 1)) for x, y in self.polygon])
+            if self.zone_resolution is not None and self.zone_resolution != (w, h) and not self.fence_suspended:
+                self.fence_suspended = True
+                self.event_sink("status", {"event_type": "FENCE_SUSPENDED", "reason": "profile_resolution_mismatch"})
+            if self.polygon is not None and not self.fence_suspended:
+                self.zone = PolygonVirtualFence([(x * (w - 1), y * (h - 1)) for x, y in self.polygon])
             self.shape = frame.shape
         self.frames += 1
         tracks = self._detect_track(frame, self.detector, self.tracker)
@@ -162,8 +172,8 @@ class LiveEngine:
         for track in tracks:
             tid = track["track_id"]
             point = compute_reference_point(track["bbox"])
-            inside = self.zone.contains_point(point)
-            if tid in self.positions and self.positions[tid] != inside:
+            inside = self.zone.contains_point(point) if self.zone is not None else False
+            if self.zone is not None and tid in self.positions and self.positions[tid] != inside:
                 self.crossings += 1
                 self.event_sink("crossing", {"event_type": "ZONE_ENTRY" if inside else "ZONE_EXIT",
                     "track_id": tid, "object_class": track["class_name"], "frame_number": self.frames,
@@ -177,7 +187,9 @@ class LiveEngine:
         self.positions = {k: v for k, v in self.positions.items() if k in ids}
         self.logger.cleanup_stale_tracks(self.frames)
         self._anpr_step(frame, tracks, observed_at)
-        output = self.zone.draw(frame.copy(), self.logger.is_active_intrusion())
+        output = frame.copy()
+        if self.zone is not None:
+            output = self.zone.draw(output, self.logger.is_active_intrusion())
         for track in tracks:
             tid = track["track_id"]
             x1, y1, x2, y2 = [int(v) for v in track["bbox"]]
@@ -210,7 +222,9 @@ class LiveEngine:
         fps = 1000 / max(0.001, self.metrics["pipeline_ms"].total / self.frames)
         cv2.putText(output, f'TRINETRA | process {fps:.1f} FPS | {elapsed*1000:.0f} ms | drops {dropped}',
                     (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1)
-        alert = "INTRUSION" if self.logger.is_active_intrusion() else "monitoring"
+        alert = ("FENCE SUSPENDED - reselect zone" if self.fence_suspended else
+                 "detection-only" if self.zone is None else
+                 "INTRUSION" if self.logger.is_active_intrusion() else "polygon")
         cv2.putText(output, f'{alert} | tracks {len(tracks)} | events {self.logger.total_events} | age {age*1000:.0f} ms',
                     (8, 38), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 120, 255) if alert == "INTRUSION" else (220,220,220), 1)
         return output
@@ -226,6 +240,8 @@ class LiveEngine:
 
     def summary(self):
         return {"frames_processed": self.frames, "intrusion_events": self.logger.total_events,
+                "monitoring_mode": "polygon" if self.polygon is not None else "detection-only",
+                "fence_suspended": self.fence_suspended,
                 "crossings": self.crossings, "tracking_resets": self.epoch,
                 "detection_observations": self.detector_observations,
                 "anpr_batches": self.anpr_batches, "anpr_errors": self.anpr_errors,

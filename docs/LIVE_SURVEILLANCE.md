@@ -30,7 +30,8 @@ RTSP_URL -> one private capture worker -> latest decoded BGR frame (one slot)
 The GUI environment needs only OpenCV and NumPy. Inference stays in the existing
 CUDA/PyTorch environment; no package migration is required. The viewer opens no
 camera and no server socket. Frame pipes carry raw BGR pixels without JPEG loss.
-All live frames stay in memory. Video recording and crop persistence are disabled.
+Video recording is disabled by default; `--save-video` sends the existing annotated
+output to a separate MP4 writer process. Crop persistence remains disabled.
 
 Reused components: `create_video_source` / `RTSPVideoSource`, `YOLODetector`,
 `ByteTrackTracker`, `PolygonVirtualFence`, `compute_reference_point`,
@@ -72,10 +73,14 @@ text is invented. OCR predictions are not verified vehicle identities.
 
 ## Fence and identity semantics
 
-The default configured fence is scaled from its 1280x720 reference to actual frame
-dimensions. `--zone` accepts a JSON polygon in normalized 0..1 coordinates, e.g.
-`--zone '[[0.2,0.3],[0.8,0.3],[0.8,0.9],[0.2,0.9]]'`. Choose a meaningful zone
-for the actual view before interpreting events.
+No zone means **detection-only**; no default rectangle is applied. Use
+`--monitoring-mode polygon --camera-fixed` with a source-specific zone.
+`--zone` retains normalized 0..1 coordinates, e.g.
+`--zone '[[0.2,0.3],[0.8,0.3],[0.8,0.9],[0.2,0.9]]' --camera-fixed`.
+Alternatively supply `--zone-config configs/zones/gate.json --camera-id gate-view1
+--camera-fixed`, using a camera-bound profile from the
+[visual selector](VIRTUAL_FENCING.md). Video-bound profiles cannot be used for RTSP.
+Fencing is separate from `--mode surveillance|anpr|unified`.
 
 The existing bottom-center point and state machine remain in use. File callers
 retain frame-count debounce; the live runner supplies monotonic decode timestamps
@@ -89,7 +94,12 @@ appearance is not falsely logged as a crossing. Disappearance is not an exit.
 Empty detection updates advance ByteTrack. An observation gap exceeding
 `--max-gap` (default 1 second) or a resolution change resets trackers, dwell state,
 and cached plates. New epoch IDs prevent accidentally associating late OCR with
-new tracks. RTSP read failure/disconnection ends the session; automatic reconnect
+new tracks. A resolution change also suspends fencing for the rest of the session,
+as does a mismatch with a profile's reference resolution. Detection, annotations,
+recording and ANPR continue; the HUD and status log report `FENCE_SUSPENDED`.
+Restart with a newly selected zone after verifying the view. Camera movement at
+unchanged resolution is not automatically detected: stop fencing after pan, tilt,
+zoom, shake or a scene change. RTSP read failure/disconnection ends the session; automatic reconnect
 is intentionally not enabled. Restarting creates a fresh run and identity state.
 IDs are anonymous and local to a run; no biometrics or cross-camera identity exists.
 
@@ -123,12 +133,62 @@ After reviewing stage B, change only the invocation inside the same secure block
 ```
 
 Use permitted footage and consenting participants. Focus the preview and press
-**q**, **Q**, or **Esc**, or close its window. Ctrl+C stops the supervising process
-and its child tree; a hard interruption may leave only the flushed JSONL reports.
+**q**, **Q**, or **Esc**, or close its window. Ctrl+C requests normal cleanup and
+waits up to 25 seconds for MP4 finalization before stopping a stuck process tree.
+A hard interruption may leave flushed JSONL logs and an incomplete MP4.
 Without `--preview`, processing is headless. `--no-ocr` is an explicit diagnostic
 option for isolating OCR cost. `--help` and `run_anpr_video.py --live --help` do not
 open a camera. Live options differ from the recorded-video ANPR options;
-`--save-video`, `--save-crops` and `--source` are not accepted by the live runner.
+`--save-crops` and `--source` are not accepted by the live runner.
+
+## Optional annotated MP4 recording
+
+Add `--save-video` to either live mode. Recording and preview are independent:
+
+```powershell
+# Use inside the secure RTSP_URL block above; no preview is required.
+& $python -B .\scripts\run_live.py --mode surveillance --seconds 30 --save-video
+& $python -B .\scripts\run_live.py --mode unified --preview --seconds 30 --save-video
+```
+
+The writer uses the existing fully annotated BGR frame after inference. It opens
+no camera and runs no AI. The separate writer process has a single pending frame;
+both the sender and encoder keep bounded latest-frame slots. Slow disks may discard
+annotation updates, but cannot indefinitely block inference. Queue overwrite counts
+are recorded separately. The entire clip is never accumulated in RAM.
+
+`--video-fps` sets the encoded constant rate, default **20**, maximum 60. This is
+neither camera FPS nor processing FPS. Session-relative monotonic timestamps pace
+the clip: each encoded tick holds the last available annotated observation. Fast
+updates may be skipped; slow updates repeat that image, including its existing
+overlays. The first annotation fills the initial interval, and the last fills the
+tail to session termination. No interpolated detections or OCR are generated.
+Playback duration matches elapsed session time to within one encoded frame period;
+an immediate stop after one annotation still produces one decodable frame.
+The timeline begins at the first received frame and excludes camera opening/model
+warmup. Holds during a stream stall visibly freeze the last observation.
+
+The codec is Windows-tested **mp4v** (MPEG-4 Part 2), encoded in the existing shared
+OpenCV environment. First-frame dimensions determine the clip size. Odd dimensions
+are padded to even sizes; later resolution changes are resized to the initial size.
+`annotated_live.mp4` is saved only in the new unique run directory. Nothing is
+overwritten. A zero-frame run creates no MP4.
+
+On normal end, window close, requested Ctrl+C, or a handled runtime error, the
+writer holds the final observation to the end time, releases the MP4, reopens it,
+and decodes every frame to verify dimensions/count/FPS. Finalization/validation
+has a 10-second wait limit. A stalled worker is terminated and its recording is
+marked incomplete. Forced process termination, crashes or power loss cannot
+guarantee MP4 finalization. Writer failures are reported as degraded while the
+surveillance loop continues.
+
+`summary.json` retains its `recording` boolean and adds a `video` object with
+enabled status, output path, codec, resolution, encoded/verified FPS, decoded
+written-frame count, write attempts, duration, size, held-frame writes, sender/worker
+queue overwrites, finalization status, and sanitized errors. Counts/duration remain
+unknown after a writer shutdown timeout. Frame holds are not new AI observations.
+Recording adds CPU encoding, frame-copy/pipe overhead and disk I/O; its live
+performance impact has not yet been measured.
 
 Other tunables: `--confidence`, `--vehicle-conf`, `--plate-conf`, `--imgsz`,
 `--track-buffer`, `--debounce`, `--max-frame-age`, `--open-timeout-ms` (5000),
@@ -143,7 +203,8 @@ Each run creates a new `outputs/live/<UTC timestamp>_<random suffix>/` directory
 - `anpr.jsonl`: plate/OCR observations associated with anonymous track IDs.
 - `status.jsonl`: tracking resets and their causes.
 - `summary.json`: frame counts, rates, dropped/stale frames, stage latency, settings,
-  memory/GPU samples and stop reason. `degraded` flags ANPR errors or unfinished work.
+  memory/GPU samples, recording metadata and stop reason. `degraded` flags ANPR or writer errors.
+- `annotated_live.mp4`: optional timestamp-paced annotated recording (`--save-video`).
 - `interruption.json`: supervisor deadline/interruption, when applicable.
 
 No URL, credentials, raw configuration, or raw exception text is persisted. Native
@@ -155,7 +216,8 @@ bounded. Frames above 3840x2160 BGR are rejected by the private transport.
 The 30-second measurement interval begins with the first received frame, after
 model warmup. Open/read deadlines and shutdown can add time. The supervisor allows
 up to 180 seconds for model initialization, then duration + open timeout + 25
-seconds for the session and cleanup. A stuck inference/capture process tree is
+seconds for the session and cleanup, with 10 additional seconds when recording.
+A stuck inference/capture process tree is
 terminated. The live demonstration duration is capped at 300 seconds.
 
 Processing FPS and per-stage latency are measured wall times. Local frame age is

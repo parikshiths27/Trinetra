@@ -176,6 +176,13 @@ pip install -r requirements.txt
 For the bounded RTSP surveillance, vehicle/ANPR, and unified live workflows, see
 [Live surveillance integration](docs/LIVE_SURVEILLANCE.md). The live runner uses
 the existing CUDA interpreter for inference and `.venv-rtsp` for its GUI viewer.
+Optional `--save-video` records timestamp-paced annotated MP4 output in each unique
+live run folder; recording is disabled by default and independent of `--preview`.
+
+**Virtual fencing is now opt-in.** With no zone, recorded, live and experiment
+runners use detection-only (tracking, annotated output and telemetry continue).
+Use the [visual zone-selection workflow](docs/VIRTUAL_FENCING.md) to save a polygon
+for a particular video or fixed camera. Polygon commands require `--camera-fixed`.
 Physical-camera AI validation and live performance measurements are pending.
 
 ### 1. Perimeter Surveillance & Virtual Fencing
@@ -195,6 +202,7 @@ Custom polygon boundary and execution flags:
 python scripts/run_video.py \
     --source data/raw/surveillance_sample.mp4 \
     --zone "[[100, 200], [1100, 200], [1100, 700], [100, 700]]" \
+    --camera-fixed \
     --debounce 1.5 \
     --confidence 0.35 \
     --output outputs/result.mp4 \
@@ -242,12 +250,7 @@ tracker:
   lost_track_buffer: 30       # Frames lost track remains active (30 ≈ 1.25s at 24 FPS)
   minimum_matching_threshold: 0.8
 
-zone:
-  polygon:                    # Default restricted perimeter zone coordinates
-    - [200, 200]
-    - [1080, 200]
-    - [1080, 650]
-    - [200, 650]
+# No default zone. Use --zone-config or --zone plus --camera-fixed.
 
 event:
   debounce_seconds: 1.2       # Required duration inside zone before alert trigger

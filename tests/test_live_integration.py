@@ -260,13 +260,15 @@ def test_anpr_worker_failure_does_not_block_surveillance():
     assert worker.close()
 
 
-def test_resolution_change_resets_identity_and_scales_zone():
+def test_resolution_change_resets_identity_and_suspends_zone():
     engine = LiveEngine(Detector(), Tracker(), POLYGON)
     stamp = time.perf_counter()
     engine.process(FRAME, stamp)
     engine.process(np.zeros((200, 300, 3), dtype=np.uint8), stamp+.1)
     assert engine.epoch == 1
-    assert engine.zone.polygon[0][0] == 149.5
+    assert engine.zone is None and engine.fence_suspended
+    engine.process(FRAME, stamp+.2)
+    assert engine.zone is None  # Returning to the old size cannot re-enable a moved view.
 
 
 def test_disappearing_track_clears_visible_alert_and_does_not_invent_exit():
@@ -315,6 +317,60 @@ def test_session_disconnect_flushes_reports_without_url(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "events.json").read_text()) == []
 
 
+@pytest.mark.parametrize("first_delivery,seconds,expected_stop,expected_frames", [
+    (6.0, 1, "duration_limit", 1),  # Worker startup/open exceeds the 4s read grace.
+    (None, 30, "open_deadline", 0),  # Startup still has its own finite deadline.
+    (.5, 30, "read_deadline", 1),  # Read deadline still applies after delivery.
+])
+def test_capture_deadlines_separate_startup_from_receiving(
+        tmp_path, monkeypatch, first_delivery, seconds, expected_stop, expected_frames):
+    from scripts.run_live import parse_args
+    from trinetra.engine import live_runtime
+    clock = [0.0]
+    monkeypatch.setattr(live_runtime.time, "perf_counter", lambda: clock[0])
+    config = vars(parse_args(["--mode", "surveillance", "--seconds", str(seconds)]))
+    config.update(url="rtsp://user:secret@camera/live", output_dir=str(tmp_path))
+
+    class Frames:
+        closed = False
+        received = 0
+        dropped = 0
+
+        def get(self, timeout):
+            clock[0] += .5
+            if first_delivery is not None and not self.received and clock[0] >= first_delivery:
+                self.received = 1
+                return {"captured_at": clock[0]}, FRAME
+            return None
+
+    class Capture:
+        def __init__(self, *args):
+            self.frames = Frames()
+            self.status = "starting"
+        def close(self): pass
+
+    class Engine:
+        frames = 0
+        anpr = None
+        anpr_errors = 0
+        def process(self, frame, *args):
+            self.frames += 1
+            return frame
+        def summary(self): return {"frames_processed": self.frames}
+
+    class Monitor:
+        def close(self): return {}
+
+    monkeypatch.setattr(live_runtime, "LiveCapture", Capture)
+    monkeypatch.setattr(live_runtime, "ResourceMonitor", Monitor)
+    monkeypatch.setattr(live_runtime, "build_engine", lambda *args: Engine())
+    code = live_runtime.run_session(config)
+    report = json.loads((tmp_path / "summary.json").read_text())
+    assert report["stop_reason"] == expected_stop
+    assert report["frames_processed"] == expected_frames
+    assert code == (0 if expected_stop == "duration_limit" else 1)
+
+
 def test_capture_child_suppresses_native_url_logs(tmp_path, monkeypatch):
     # Actual private pipe/child lifecycle with a fake OpenCV module. No network.
     from trinetra.ingestion.live_transport import LiveCapture
@@ -332,18 +388,18 @@ class VideoCapture:
     def open(self, url, *args):
         os.write(1, url.encode()); os.write(2, url.encode()); return True
     def isOpened(self): return True
-    def get(self, prop): return 25 if prop==5 else 10
+    def get(self, prop): return 25 if prop==5 else (640 if prop==3 else 480)
     def read(self):
         self.count+=1
-        return (True, np.zeros((10,10,3), dtype=np.uint8)) if self.count<=3 else (False,None)
+        return (True, np.zeros((480,640,3), dtype=np.uint8)) if self.count<=3 else (False,None)
     def release(self): pass
 ''', encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    capture = LiveCapture("rtsp://user:secret@camera/live")
+    capture = LiveCapture("rtsp://user:secret@camera/live", capture_retries=0)
     try:
         capture.thread.join(10)
         assert capture.frames.closed and capture.status == "read_failed"
         assert capture.frames.received == 3
-        assert capture.frames.get(0)[1].shape == (10,10,3)
+        assert capture.frames.get(0)[1].shape == (480,640,3)
     finally:
         capture.close()

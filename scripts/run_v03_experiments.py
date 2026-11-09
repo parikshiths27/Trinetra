@@ -19,7 +19,7 @@ Usage:
     python scripts/run_v03_experiments.py \\
         --source data/raw/virat_test.mp4 \\
         --zone "[[600,50],[1250,50],[1250,715],[600,715]]" \\
-        --debounce 0.8 \\
+        --camera-fixed --debounce 0.8 \\
         [--max-frames N] \\
         [--device cpu|cuda]
 """
@@ -45,6 +45,7 @@ from trinetra.ingestion import create_video_source
 from trinetra.perception.detector import YOLODetector
 from trinetra.perception.tracker import ByteTrackTracker
 from trinetra.zones.virtual_fence import PolygonVirtualFence
+from trinetra.zones.configuration import add_monitoring_args, monitoring_mode, resolve_polygon
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +172,8 @@ def run_single_experiment(
         minimum_matching_threshold=0.8,
         frame_rate=int(fps),
     )
-    zone = PolygonVirtualFence(polygon=poly_points, name="Surveillance Restricted Zone")
+    zone = (PolygonVirtualFence(polygon=poly_points, name="Surveillance Restricted Zone")
+            if poly_points is not None else None)
     event_logger = IntrusionEventLogger(
         fps=fps,
         debounce_seconds=debounce_sec,
@@ -214,6 +216,7 @@ def run_single_experiment(
     # --- Build summary ---
     lifetime_dist = stats.get("track_lifetime_distribution", {})
     summary = {
+        "monitoring_mode": stats["monitoring_mode"],
         "experiment": name,
         "label": exp["label"],
         "config": meta["config"],
@@ -307,7 +310,7 @@ def main():
     parser.add_argument("--source", "-s", type=str, required=True,
                         help="Input video file (e.g. data/raw/virat_test.mp4).")
     parser.add_argument("--zone", type=str, default=None,
-                        help="JSON polygon zone string or file path.")
+                        help="Legacy pixel polygon JSON string/file; requires --camera-fixed. Prefer --zone-config.")
     parser.add_argument("--model", type=str, default="models/detection/yolo11n.pt",
                         help="Path to YOLO model weights.")
     parser.add_argument("--device", type=str, default="auto",
@@ -329,33 +332,26 @@ def main():
                             "imgsz960_buffer30, imgsz1280_buffer30)."
                         ))
 
+    add_monitoring_args(parser)
     args = parser.parse_args()
+    try:
+        args.monitoring_mode = monitoring_mode(args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Validate source
     if not os.path.isfile(args.source):
         sys.stderr.write(f"\n[ERROR] Video file not found: '{args.source}'\n\n")
         sys.exit(1)
 
-    # Parse zone
-    if args.zone:
-        try:
-            poly_points = parse_zone_arg(args.zone)
-        except Exception as e:
-            sys.stderr.write(f"[ERROR] Failed to parse --zone: {e}\n")
-            sys.exit(1)
-    else:
-        # Default zone scaled from 1280x720 reference
-        source_tmp = create_video_source(args.source)
-        w = source_tmp.get_width()
-        h = source_tmp.get_height()
+    source_tmp = create_video_source(args.source)
+    try:
+        poly_points = resolve_polygon(args, (source_tmp.get_width(), source_tmp.get_height()))
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    finally:
         source_tmp.release()
-        poly_points = [
-            (float(200) * w / 1280, float(200) * h / 720),
-            (float(1080) * w / 1280, float(200) * h / 720),
-            (float(1080) * w / 1280, float(650) * h / 720),
-            (float(200) * w / 1280, float(650) * h / 720),
-        ]
-        print(f"[V0.3] No --zone specified; using default scaled zone: {poly_points}")
+    print(f"[V0.3] Monitoring mode: {args.monitoring_mode}")
 
     # Ground truth auto-discovery
     gt_file = args.ground_truth
