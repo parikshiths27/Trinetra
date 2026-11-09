@@ -1,4 +1,9 @@
-# TRINETRA V0.5.4 live integration
+# TRINETRA live integration
+
+Current Windows commands and environment recovery are in [DEMO_GUIDE.md](DEMO_GUIDE.md).
+The installed RTX 5050 is unsupported by torch 2.5.1+cu121: use `--device cpu`
+or the default `auto`. No dependencies were upgraded. Optional `--faces
+--face-consent --risk` adds local volunteer observations and explainable scores.
 
 The existing recorded-video commands remain available. The new bounded live
 runner reuses the surveillance and ANPR components and defaults to a 30-second
@@ -10,7 +15,7 @@ The earlier phone RTSP decoding and GUI preview checkpoints do not validate AI.
 ```text
 RTSP_URL -> one private capture worker -> latest decoded BGR frame (one slot)
                                           |
-                         CUDA inference process (existing Python)
+                         CPU or compatible CUDA inference process
                          |                                 |
                  YOLO11n + ByteTrack               UVH-26 + ByteTrack
                          |                                 |
@@ -27,8 +32,8 @@ RTSP_URL -> one private capture worker -> latest decoded BGR frame (one slot)
                          .venv-rtsp OpenCV Windows GUI viewer
 ```
 
-The GUI environment needs only OpenCV and NumPy. Inference stays in the existing
-CUDA/PyTorch environment; no package migration is required. The viewer opens no
+The GUI environment needs only OpenCV and NumPy. Inference stays in the selected
+PyTorch environment; no package migration is required. The viewer opens no
 camera and no server socket. Frame pipes carry raw BGR pixels without JPEG loss.
 Video recording is disabled by default; `--save-video` sends the existing annotated
 output to a separate MP4 writer process. Crop persistence remains disabled.
@@ -99,23 +104,26 @@ as does a mismatch with a profile's reference resolution. Detection, annotations
 recording and ANPR continue; the HUD and status log report `FENCE_SUSPENDED`.
 Restart with a newly selected zone after verifying the view. Camera movement at
 unchanged resolution is not automatically detected: stop fencing after pan, tilt,
-zoom, shake or a scene change. RTSP read failure/disconnection ends the session; automatic reconnect
-is intentionally not enabled. Restarting creates a fresh run and identity state.
-IDs are anonymous and local to a run; no biometrics or cross-camera identity exists.
+zoom, shake or a scene change. Backend open/read failures receive bounded sequential
+retries (`--capture-retries`, default 1, maximum 3), releasing the prior connection
+before reopening. A hard native hang ends at the supervisor deadline. Reconnection
+resets tracking. Track IDs are local to a run; optional consented recognition is
+documented in [FACE_RECOGNITION.md](FACE_RECOGNITION.md). Cross-camera identity is absent.
 
-## Run a bounded live test (only after approval)
+## Run a bounded live test
 
 Use the inference interpreter, not the GUI environment, to launch the runner.
-The launcher automatically uses `.venv-rtsp` for its separate viewer.
+The viewer remains a separate process. In this migrated workspace the old
+`.venv-rtsp` launcher is broken; explicitly pass the recovered GUI-capable `$python`.
 
 ```powershell
-Set-Location 'C:\Projects\TRINETRA-Miniproject'
-$python = 'C:\Users\Parikshith S\AppData\Local\Microsoft\WindowsApps\python3.11.exe'
+Set-Location 'E:\Projects\TRINETRA-Miniproject'
+$python = '.\.runtime\python\python.exe'
 $env:RTSP_URL = [System.Net.NetworkCredential]::new(
-    '', (Read-Host 'Paste the Zektopic RTSP URL' -AsSecureString)
+    '', (Read-Host 'Current camera RTSP URL' -AsSecureString)
 ).Password
 try {
-    & $python -B .\scripts\run_live.py --mode surveillance --preview --seconds 30
+    & $python -B .\scripts\run_live.py --mode surveillance --device cpu --preview --preview-python $python --seconds 30 --risk
 }
 finally {
     Remove-Item Env:RTSP_URL -ErrorAction SilentlyContinue
@@ -126,10 +134,10 @@ After reviewing stage B, change only the invocation inside the same secure block
 
 ```powershell
 # Stage C: existing ANPR components with live ingestion
-& $python -B .\scripts\run_anpr_video.py --live --preview --seconds 30
+& $python -B .\scripts\run_anpr_video.py --live --device cpu --preview --preview-python $python --seconds 30
 
 # Stage D: unified surveillance + vehicles + ANPR
-& $python -B .\scripts\run_live.py --mode unified --preview --seconds 30
+& $python -B .\scripts\run_live.py --mode unified --device cpu --preview --preview-python $python --seconds 30
 ```
 
 Use permitted footage and consenting participants. Focus the preview and press
@@ -148,7 +156,7 @@ Add `--save-video` to either live mode. Recording and preview are independent:
 ```powershell
 # Use inside the secure RTSP_URL block above; no preview is required.
 & $python -B .\scripts\run_live.py --mode surveillance --seconds 30 --save-video
-& $python -B .\scripts\run_live.py --mode unified --preview --seconds 30 --save-video
+& $python -B .\scripts\run_live.py --mode unified --device cpu --preview --preview-python $python --seconds 30 --save-video
 ```
 
 The writer uses the existing fully annotated BGR frame after inference. It opens
@@ -191,8 +199,38 @@ Recording adds CPU encoding, frame-copy/pipe overhead and disk I/O; its live
 performance impact has not yet been measured.
 
 Other tunables: `--confidence`, `--vehicle-conf`, `--plate-conf`, `--imgsz`,
-`--track-buffer`, `--debounce`, `--max-frame-age`, `--open-timeout-ms` (5000),
-`--read-timeout-ms` (2000), and `--preview-python`.
+`--track-buffer`, `--debounce`, `--max-frame-age`, `--open-timeout-ms` (20000),
+`--first-frame-timeout-ms` (15000), `--read-timeout-ms` (5000),
+`--capture-retries` (1), `--retry-delay-seconds` (1), and `--preview-python`.
+
+## Capture troubleshooting
+
+The historical failed run used 5s open and 2s read timeouts while the reported
+standalone probe needed 10.11s opening plus 3.55s until its first frame. The old
+generic exception prevents proving that this was its exact cause. New defaults
+accommodate those observations while preserving hard bounds.
+
+| Stop/status | Meaning and next check |
+| --- | --- |
+| `open_failed` | Connection/backend rejected; check current URL, auth, codec, reachability |
+| `open_timeout` / `open_deadline` | Opening exceeded native/supervisor budget |
+| `first_frame_failed` | Opened, but decoder returned no initial frame |
+| `first_frame_timeout` / `first_frame_deadline` | Opened, but first-frame read exceeded its budget |
+| `read_failed` | Established decoder returned no frame; bounded retry may follow |
+| `read_stall` / `read_deadline` | Established read stalled; inspect network/decoder |
+| `worker_crashed` | Private capture pipe closed unexpectedly; inspect worker exit code |
+| `capture_protocol_failed` | Invalid/truncated private frame protocol |
+| `interrupted` / `cancelled` | Intentional stop or cleanup |
+
+`summary.json.capture` contains the final worker status, exit code and at most 32
+sanitized stage/timing diagnostics, including safe exception types. Native messages
+and credential-bearing exception text remain suppressed. Probe and unified run
+must be tested sequentially, using the same current environment URL:
+
+```powershell
+& $python test_rtsp.py --headless --seconds 15 --max-frames 120 --open-timeout-ms 20000 --read-timeout-ms 15000
+& $python scripts/run_live.py --mode surveillance --device cpu --seconds 30 --save-video
+```
 
 ## Reports and bounds
 
@@ -202,6 +240,8 @@ Each run creates a new `outputs/live/<UTC timestamp>_<random suffix>/` directory
 - `crossings.jsonl`: observed entry/exit crossings, independent of debounce alerts.
 - `anpr.jsonl`: plate/OCR observations associated with anonymous track IDs.
 - `status.jsonl`: tracking resets and their causes.
+- `risk_events.jsonl`: rule scores, evidence, reasons, lifecycle and cooldown decisions.
+- `face_observations.jsonl`: optional pseudonymous possible matches/rejections, never embeddings.
 - `summary.json`: frame counts, rates, dropped/stale frames, stage latency, settings,
   memory/GPU samples, recording metadata and stop reason. `degraded` flags ANPR or writer errors.
 - `annotated_live.mp4`: optional timestamp-paced annotated recording (`--save-video`).
@@ -215,8 +255,9 @@ bounded. Frames above 3840x2160 BGR are rejected by the private transport.
 
 The 30-second measurement interval begins with the first received frame, after
 model warmup. Open/read deadlines and shutdown can add time. The supervisor allows
-up to 180 seconds for model initialization, then duration + open timeout + 25
-seconds for the session and cleanup, with 10 additional seconds when recording.
+up to 180 seconds for model initialization, then monitoring duration plus all
+configured open/first-frame/retry budgets and 25 seconds for cleanup, with 10
+additional seconds when recording.
 A stuck inference/capture process tree is
 terminated. The live demonstration duration is capped at 300 seconds.
 
@@ -227,17 +268,18 @@ RSS is for the inference process; queues and child processes have additional mem
 PyTorch peak allocated memory is also reported. Percentiles retain the latest 120
 samples; averages/maxima cover the run. Missing resource counters remain null.
 
-The loader requires existing checkpoints and cached OCR models; downloads and
-automatic dependency installation are disabled. CUDA is required by default;
-`--device cpu` must be explicit. No optimization or training is performed.
+The loader requires existing checkpoints; downloads and automatic dependency
+installation are disabled. Missing cached OCR weights disable OCR with a status
+warning rather than stop detection. `--ocr-model-dir` selects existing weights.
+Default `--device auto` checks architecture/kernel support and uses CPU when needed.
 
 ## Validation status
 
-The complete offline suite passed **256 tests**: 215 original tests, 16 RTSP probe
+Historical checkpoint: the offline suite passed **256 tests**: 215 original tests, 16 RTSP probe
 tests, and 25 live-integration tests. The unified local-model preflight loaded
 YOLO11n, UVH-26, the plate detector and cached EasyOCR on CUDA, and processed a
 generated frame. Cached EasyOCR also completed inference on an existing local
-plate fixture. The separate GUI process displayed a generated annotated frame
+plate fixture in the earlier hardware/environment. The separate GUI process displayed a generated annotated frame
 and exited cleanly. RSS and GPU resource counters produced samples offline.
 
 Offline tests cover temporal event semantics, real ByteTrack movement/empty-frame
@@ -245,6 +287,12 @@ aging, source timeout routing, bounded queues, lossless frame transport, native 
 log suppression, ANPR crop reuse/normalization, cache invalidation, disconnect
 reporting, and unchanged recorded-video CLI parsing. Local model and GUI preflights
 verify loading/execution, not physical-camera behavior or recognition accuracy.
+
+Current sprint: final full regression **405 passed**; see
+[SPRINT_STATUS.md](SPRINT_STATUS.md) for final results and CPU benchmarks. The
+current CUDA build is incompatible with the RTX 5050. Real-model recorded-video
+and local OCR initialization smoke tests passed on CPU. A current camera URL was
+unavailable, so no new physical RTSP or live GUI/recording result is claimed.
 
 Pending live evidence: person/object detection quality, stable tracking IDs,
 configured-fence entry/exit and debounce behavior, vehicle classifications, legible

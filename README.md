@@ -2,9 +2,35 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![YOLO11](https://img.shields.io/badge/YOLO-v11n-green.svg)](https://github.com/ultralytics/ultralytics)
-[![Tests](https://img.shields.io/badge/tests-215%20passed-brightgreen.svg)](#test-suite--verification)
+[![Tests](https://img.shields.io/badge/tests-405%20passed-brightgreen.svg)](#test-suite--verification)
 
 **TRINETRA** is an AI-based intelligent video analytics platform engineered for border surveillance and perimeter security operating over existing CCTV and IP camera infrastructure. It combines deep learning object detection, persistent multi-target tracking, virtual perimeter fencing with temporal debouncing, and an Indian Automatic Number Plate Recognition (ANPR) pipeline to deliver automated spatial sentry capabilities and actionable intrusion alerting.
+
+## Current implementation — November 2026
+
+The implementation now includes bounded RTSP startup/retries and diagnostics,
+offline **consented volunteer** face recognition with YuNet/SFace, and explainable
+event-driven risk scores. Recognition is optional and unknown identity never raises
+risk. The installed RTX 5050/PyTorch combination is incompatible; `--device auto`
+selects CPU safely, with no dependency upgrades.
+
+Start with the [Windows demo guide](docs/DEMO_GUIDE.md) for verified commands,
+[architecture](docs/ARCHITECTURE.md), [face enrollment/privacy](docs/FACE_RECOGNITION.md),
+[risk rules](docs/RISK_ANALYSIS.md), and [test/benchmark results and feature matrix](docs/SPRINT_STATUS.md).
+
+```powershell
+Set-Location E:\Projects\TRINETRA-Miniproject
+$py = '.\.runtime\python\python.exe' # recovered launcher in this workspace
+& $py scripts/check_environment.py
+& $py scripts/run_system.py --source 'C:\ConsentedVideos\demo.mp4' --mode unified --device cpu --risk --faces --face-consent --save-video --no-ocr
+& $py -m pytest tests -q
+```
+
+`run_system.py` unifies recorded video with the live processing engine, including
+vehicles/ANPR. `run_video.py` retains its original recorded workflow and accepts
+`--faces --face-consent --risk` too. Live input uses `run_live.py` and `RTSP_URL`.
+Face/risk outputs are run-local JSONL; enrollment embeddings stay in ignored
+`data/faces/`. No real camera or volunteer accuracy results are claimed for this sprint.
 
 ---
 
@@ -79,6 +105,8 @@ The video source abstraction is decoupled from perception, tracking, and spatial
   - *Temporal Track Integration*: Aggregates plate readings across consecutive video frames to associate plates with tracked vehicles.
 - **Decoupled Stream Ingestion**: Uniform `VideoSource` interface supporting local video files, RTSP/RTSPS cameras, and HTTP MJPEG streams. *(Standard laptop/desktop webcams are rejected by design to prevent non-surveillance usage).*
 - **HUD & Continuous Video Export**: Renders a diagnostic Heads-Up Display showing active track counts, FPS, and zone breaches, exporting annotated MP4 video (`outputs/result.mp4`, `outputs/anpr_video/annotated_video.mp4`).
+- **Optional Consented Faces**: Offline YuNet/SFace, quality rejection, multi-image volunteer enrollment, deletion, threshold/ambiguity rejection, and track-safe recognition caching.
+- **Explainable Risk**: Configurable zone-event/dwell/reentry/movement rules, evidence, cooldown, decay and bounded track lifecycle. Scores are not probabilities.
 
 ---
 
@@ -312,7 +340,7 @@ Diagnostic logs report conversion efficiency and plate pixel area distribution r
 
 ## Privacy, Security & Ethical Considerations
 
-- **No Biometric Identification**: TRINETRA intentionally does **not** include facial recognition, facial watchlists, or individual biometric tracking.
+- **Opt-in Consented Recognition**: Face recognition is disabled by default and restricted to explicitly enrolled volunteers in controlled tests. No scraped database, public watchlist, demographic inference or unknown-identity risk penalty is implemented. See the [privacy and retention guide](docs/FACE_RECOGNITION.md).
 - **Webcam Exclusion Policy**: Ingestion explicitly rejects desktop and laptop webcams (`0`, `1`, `/dev/video0`) to prevent unauthorized personal camera access and ensure operation only on designated CCTV/IP video sources.
 - **Data Governance**: Surveillance recordings, vehicle crops, and event logs should be protected under organizational data protection standards and applicable surveillance regulations.
 - **Credential Hygiene**: RTSP camera stream URLs with embedded authentication credentials must never be committed to source control; use environment variables or local configurations.
@@ -321,17 +349,16 @@ Diagnostic logs report conversion efficiency and plate pixel area distribution r
 
 ## Test Suite & Verification
 
-The project includes an automated test suite with 100% passing tests:
+The final regression run passed **405 tests** with one warning identifying
+the unsupported installed CUDA architecture. See [current results](docs/SPRINT_STATUS.md)
+for final counts, additional reliability checks and measured CPU performance.
 
 ```bash
-python -m pytest -q
+python -m pytest tests -q
 ```
 
 ```
-........................................................................ [ 33%]
-........................................................................ [ 66%]
-.......................................................................  [100%]
-215 passed in 34.85s (100% passing)
+405 passed, 1 warning in 12.00s
 ```
 
 The test suite validates:
@@ -342,6 +369,9 @@ The test suite validates:
 - Small-object resolution experiments and tracker buffers (`test_v03_experiments.py`).
 - Plate detection clamping, normalizer regex rules, OCR providers, and processor (`test_anpr_*.py`).
 - Video ANPR pipeline, multi-frame track integration, and annotated video export (`test_v053_anpr_video.py`, `test_v054_annotated_video.py`).
+- Slow RTSP startup, first-frame/read deadlines, retries, worker crashes and cleanup (`test_capture_reliability.py`).
+- Consent, gallery persistence/deletion, rejection, association and identity lifecycle (`test_faces.py`).
+- Deterministic risk and recorded/live module integration (`test_risk.py`, `test_security_integration.py`).
 
 ---
 
@@ -356,10 +386,12 @@ The test suite validates:
 
 ## Licensing & Third-Party Notices
 
-The TRINETRA core architecture, modules, and utilities are licensed under the [MIT License](LICENSE).
+This checkout contains no project `LICENSE` file; the previous MIT link was unresolved.
+The intended project license should be confirmed before redistribution.
 
 Third-party dependencies and models are subject to their respective upstream licenses:
 - **Ultralytics YOLO**: Licensed under AGPL-3.0 (commercial licensing available from Ultralytics).
 - **EasyOCR**: Licensed under Apache-2.0.
 - **OpenCV**: Licensed under Apache-2.0.
-- **IURS-NPDS Dataset**: Open research dataset for academic and developmental evaluation.
+- **YuNet / SFace**: MIT / Apache-2.0 respectively; exact model sizes, checksums and upstream links are documented in the [face guide](docs/FACE_RECOGNITION.md).
+- **UVH-26, plate checkpoints and datasets**: Retain their original provenance and terms. Their dataset/model licenses were not reverified in this sprint; code licenses do not establish model/data rights.
