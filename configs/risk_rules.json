@@ -1,0 +1,14 @@
+{
+  "weights": {"entry": 35, "prolonged": 25, "repeated": 20, "vehicle": 10, "movement": 10},
+  "levels": {"LOW": 0, "MEDIUM": 25, "HIGH": 60, "CRITICAL": 85},
+  "dwell_seconds": 10.0,
+  "repeat_window_seconds": 60.0,
+  "repeat_count": 2,
+  "movement_pixels": 40.0,
+  "movement_seconds": 5.0,
+  "cooldown_seconds": 10.0,
+  "decay_per_second": 10.0,
+  "track_ttl_seconds": 5.0,
+  "max_observation_gap": 1.0,
+  "max_tracks": 512
+}
