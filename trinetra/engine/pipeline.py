@@ -31,8 +31,11 @@ class TrinetraPipeline:
         output_video_path: Optional[str] = None,
         display_window: bool = False,
         window_name: str = "TRINETRA V0.1 — Intelligent Surveillance",
+        security=None,
     ):
         self.source = video_source
+        self.security = security
+        self.last_observed_at = None
         self.detector = detector
         self.tracker = tracker
         self.zone = zone
@@ -58,6 +61,9 @@ class TrinetraPipeline:
                 self.fps,
                 (self.width, self.height),
             )
+            if not self.writer.isOpened():
+                self.source.release()
+                raise RuntimeError("Annotated video writer unavailable")
 
     def run(self, max_frames: Optional[int] = None) -> Dict[str, Any]:
         """Execute the pipeline loop until EOF, stream termination, or user exit ('q').
@@ -133,6 +139,7 @@ class TrinetraPipeline:
         self.telemetry.update_events(self.logger.total_events)
 
         stats = {
+            "security": self.security.summary() if self.security else {"faces_requested": False, "risk_requested": False},
             "monitoring_mode": "polygon" if self.zone is not None else "detection-only",
             "frames_processed": frame_idx,
             "processing_time_sec": round(total_time, 2),
@@ -156,6 +163,9 @@ class TrinetraPipeline:
         """Evaluate tracks against zone, trigger events, and draw rich HUD overlay."""
         # 1. Evaluate each track against virtual fence
         active_track_ids = []
+        security_tracks = []
+        observed_at = time.perf_counter() if self.logger.is_live_stream else (frame_number-1)/max(.001, self.fps)
+        self.last_observed_at = observed_at
         is_any_intrusion_in_frame = False
 
         if tracked.tracker_id is not None and len(tracked.tracker_id) > 0:
@@ -183,13 +193,21 @@ class TrinetraPipeline:
                     frame_number=frame_number,
                     object_class=c_name,
                     confidence=conf,
+                    observation_time=observed_at if self.logger.is_live_stream else None,
                 )
+                security_tracks.append(dict(track_id=t_id, class_name=c_name, bbox=tuple(float(v) for v in box),
+                    inside=inside, confirmed=t_id in self.logger._currently_intruding_track_ids))
                 if event:
+                    event.update(observed_at=observed_at,
+                                 time_base="monotonic_decode" if self.logger.is_live_stream else "video_seconds")
                     print(
                         f"\n[ALERT] Frame {frame_number} | INTRUSION DETECTED! "
                         f"Track #{t_id} ({c_name}, conf: {conf:.2f})"
                     )
 
+        self.logger.retain_visible_alerts(active_track_ids)
+        if self.security:
+            self.security.step(frame, security_tracks, observed_at)
         is_any_intrusion_in_frame = self.logger.is_active_intrusion()
 
         # 2. Draw Virtual Fence overlay
@@ -280,10 +298,14 @@ class TrinetraPipeline:
                 cv2.LINE_AA,
             )
 
+        if self.security:
+            self.security.annotate(frame, security_tracks, observed_at)
         return frame
 
     def _cleanup(self) -> None:
         """Release all allocated media resources."""
+        if self.security:
+            self.security.close(self.last_observed_at)
         self.source.release()
         if self.writer is not None:
             self.writer.release()

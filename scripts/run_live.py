@@ -13,9 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from test_rtsp import SafeParser, positive_float, positive_int, parse_args as parse_url
 from trinetra.zones.configuration import add_monitoring_args, monitoring_mode, load_profile, validate_polygon
+from trinetra.engine.security import add_security_args, validate_security_args
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, recorded_source=None):
     p = SafeParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--mode", choices=("surveillance", "anpr", "unified"), default="unified")
     p.add_argument("--seconds", type=positive_float, default=30)
@@ -39,6 +40,7 @@ def parse_args(argv=None):
     p.add_argument("--anpr-tracks", type=positive_int, default=2)
     p.add_argument("--max-tracks", type=positive_int, default=128)
     p.add_argument("--no-ocr", action="store_true")
+    p.add_argument("--ocr-model-dir", help="Existing EasyOCR model directory; downloads remain disabled")
     p.add_argument("--open-timeout-ms", type=positive_int, default=20000)
     p.add_argument("--read-timeout-ms", type=positive_int, default=5000)
     p.add_argument("--first-frame-timeout-ms", type=positive_int, default=15000)
@@ -46,10 +48,12 @@ def parse_args(argv=None):
     p.add_argument("--retry-delay-seconds", type=positive_float, default=1.0)
     p.add_argument("--zone", help="JSON polygon using normalized x,y coordinates from 0 to 1")
     add_monitoring_args(p)
+    add_security_args(p)
     args = p.parse_args(argv)
+    validate_security_args(args, p)
     try:
         args.monitoring_mode = monitoring_mode(args)
-        args.zone_profile = load_profile(args.zone_config, camera_id=args.camera_id) if args.zone_config else None
+        args.zone_profile = load_profile(args.zone_config, source=recorded_source, camera_id=args.camera_id) if args.zone_config else None
     except (ValueError, OSError):
         p.error("Invalid monitoring configuration: polygon requires a zone, --camera-fixed and matching profile camera ID")
     if args.seconds > 300 or args.max_fps > 120 or args.max_tracks > 512 or args.anpr_tracks > 8:

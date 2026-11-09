@@ -19,7 +19,8 @@ class EventFiles:
         self.directory = Path(directory)
         self.files = {k: (self.directory / name).open("x", encoding="utf-8") for k, name in (
             ("intrusion", "events.jsonl"), ("crossing", "crossings.jsonl"),
-            ("anpr", "anpr.jsonl"), ("status", "status.jsonl"))}
+            ("anpr", "anpr.jsonl"), ("status", "status.jsonl"),
+            ("face", "face_observations.jsonl"), ("risk", "risk_events.jsonl"))}
 
     def write(self, kind, event):
         stream = self.files[kind]
@@ -115,13 +116,19 @@ def build_engine(config, event_sink):
                                 device=device, imgsz=config["imgsz"])
         vehicles.target_classes = [n for n in vehicles.model.names.values() if is_vehicle_class(n)]
         plate = UltralyticsPlateDetector(confidence_threshold=config["plate_conf"], device=device)
+        class NoOCR:
+            def read(self, image): return OCRResult(raw_text="", confidence=0.0)
         if config["no_ocr"]:
-            class NoOCR:
-                def read(self, image): return OCRResult(raw_text="", confidence=0.0)
             ocr = NoOCR()
         else:
-            ocr = EasyOCRProvider(gpu=device != "cpu", download_enabled=False)
-            _ = ocr.reader  # Fail offline and before opening a camera if OCR weights are missing.
+            try:
+                ocr = EasyOCRProvider(gpu=device != "cpu", download_enabled=False,
+                                     model_directory=config.get("ocr_model_dir"))
+                _ = ocr.reader
+            except Exception:
+                ocr = NoOCR()
+                config.setdefault("startup_warnings", []).append("ocr_unavailable")
+                event_sink("status", {"event_type": "OCR_UNAVAILABLE", "reason": "check_local_ocr_models"})
         processor = ANPRProcessor(plate, ocr, save_crops=False)
         integrator = VehicleTrackANPRIntegrator(processor,
             vehicle_classes=[n.lower() for n in vehicles.target_classes])
@@ -137,12 +144,15 @@ def build_engine(config, event_sink):
         torch.cuda.reset_peak_memory_stats()
     profile = config.get("zone_profile")
     polygon = profile["polygon"] if profile else config.get("zone")
+    from trinetra.engine.security import build_security
+    security = build_security(config, event_sink)
     return LiveEngine(model, tracker() if model else None, polygon,
                       vehicle_detector=vehicles, vehicle_tracker=tracker() if vehicles else None,
                       anpr=anpr, debounce=config["debounce"], max_gap=config["max_gap"],
                       anpr_interval=config["anpr_interval"], max_anpr_tracks=config["anpr_tracks"],
                       max_tracks=config["max_tracks"], event_sink=event_sink,
-                      zone_resolution=profile["resolution"] if profile else None)
+                      zone_resolution=profile["resolution"] if profile else None,
+                      security=security, time_base=config.get("time_base", "monotonic_decode"))
 
 
 def run_session(config):
@@ -255,6 +265,7 @@ def run_session(config):
         measurement_end = time.perf_counter()
         summary["stop_reason"] = stop_reason
         summary["resolved_device"] = config.get("resolved_device", config["device"])
+        summary["startup_warnings"] = config.get("startup_warnings", [])
         if recorder:
             summary["video"] = recorder.close(
                 max(0.0, measurement_end - first_frame) if first_frame is not None else 0.0)
@@ -272,11 +283,15 @@ def run_session(config):
             summary["preview_frames_overwritten"] = preview.frames.dropped
             preview.close()
         if engine:
+            if getattr(engine, "security", None):
+                engine.security.close(getattr(engine, "previous_time", None))
             if engine.anpr:
                 summary["anpr_shutdown_clean"] = engine.finish_anpr()
             summary.update(engine.summary())
             summary["degraded"] = (engine.anpr_errors > 0 or not summary.get("anpr_shutdown_clean", True)
-                                   or bool(summary["video"]["errors"]) or summary.get("fence_suspended", False))
+                                   or bool(summary["video"]["errors"]) or summary.get("fence_suspended", False)
+                                   or bool(getattr(engine, "security", None) and engine.security.degraded)
+                                   or bool(config.get("startup_warnings")))
             if summary["degraded"]:
                 summary["ok"] = False
         if first_frame is not None:

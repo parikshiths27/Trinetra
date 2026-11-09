@@ -110,7 +110,7 @@ class RiskEngine:
         self.alerts += int(result.alert)
 
     def observe(self, track_id: int, object_class: str, now: float, *, restricted=False,
-                confirmed=False, position=None, event_id=None, identity=None) -> Assessment:
+                confirmed=False, position=None, event_id=None, identity=None, vehicle=False) -> Assessment:
         # identity is accepted for callers that have optional face observations,
         # but deliberately never read, scored or stored.
         if type(track_id) is not int or not math.isfinite(now):
@@ -156,7 +156,7 @@ class RiskEngine:
                 contributions.append(("prolonged", "Continued observed presence inside restricted zone", {"dwell_seconds": round(dwell, 3)}))
             if len(state.entries) >= self.rules.repeat_count:
                 contributions.append(("repeated", "Repeated restricted-zone entry", {"entry_count": len(state.entries), "window_seconds": self.rules.repeat_window_seconds}))
-            if object_class.lower() in ("car", "sedan", "truck", "bus", "motorcycle", "vehicle", "suv", "van", "pickup"):
+            if vehicle or object_class.lower() in ("car", "sedan", "truck", "bus", "motorcycle", "vehicle", "suv", "van", "pickup"):
                 contributions.append(("vehicle", "Vehicle inside restricted zone", {}))
             if dwell >= self.rules.movement_seconds and state.distance >= self.rules.movement_pixels:
                 contributions.append(("movement", "Persistently observed movement inside restricted zone", {"observed_path_pixels": round(state.distance, 2)}))

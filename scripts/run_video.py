@@ -14,6 +14,9 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
+from datetime import datetime, timezone
+import uuid
 from typing import List, Tuple
 import yaml
 
@@ -42,6 +45,7 @@ from trinetra.perception.detector import YOLODetector
 from trinetra.perception.tracker import ByteTrackTracker
 from trinetra.zones.virtual_fence import PolygonVirtualFence
 from trinetra.zones.configuration import add_monitoring_args, monitoring_mode, resolve_polygon
+from trinetra.engine.security import add_security_args, validate_security_args, build_security, SecurityEventFiles
 
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "trinetra", "config.yaml")
@@ -198,7 +202,11 @@ def main():
     )
 
     add_monitoring_args(parser)
+    add_security_args(parser)
+    parser.add_argument("--no-video", action="store_true", help="Disable annotated video recording")
+    parser.add_argument("--module-output", help="New directory for optional face/risk reports")
     args = parser.parse_args()
+    validate_security_args(args, parser)
     try:
         args.monitoring_mode = monitoring_mode(args)
     except ValueError as exc:
@@ -285,6 +293,8 @@ def main():
         events_out_path = args.events_output or output_cfg.get("events_path", "outputs/events.json")
 
     # Default display behavior: True for RTSP (unless --no-display), False for MP4 (unless --display)
+    if args.no_video:
+        output_video_path = None
     if args.display is None:
         display_window = is_stream
     else:
@@ -366,6 +376,14 @@ def main():
     print(f"[TRINETRA] Temporal debounce: {debounce_sec}s -> {frames_required} frame(s) at {fps:.1f} FPS.")
 
     # 4. Initialize Pipeline Engine
+    module_events = security = None
+    if args.faces or args.risk:
+        module_directory = args.module_output or str(Path("outputs/security") / (
+            datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]))
+        module_events = SecurityEventFiles(module_directory)
+        module_config = dict(vars(args), time_base="monotonic_decode" if is_stream else "video_seconds")
+        security = build_security(module_config, module_events.write)
+        print(f"[TRINETRA] Optional module reports: {module_directory}")
     pipeline = TrinetraPipeline(
         video_source=source,
         detector=detector,
@@ -374,10 +392,15 @@ def main():
         event_logger=event_logger,
         output_video_path=output_video_path,
         display_window=display_window,
+        security=security,
     )
 
     print("[TRINETRA] Starting pipeline execution...\n")
-    stats = pipeline.run(max_frames=args.max_frames)
+    try:
+        stats = pipeline.run(max_frames=args.max_frames)
+    finally:
+        if module_events:
+            module_events.close(security.summary() if security else {})
 
     # 5. Save events log
     event_logger.save_events(events_out_path)
@@ -387,6 +410,7 @@ def main():
     if is_eval_mode and eval_dir:
         summary_path = os.path.join(eval_dir, "summary.json")
         summary_data = {
+            "security": stats["security"],
             "monitoring_mode": stats["monitoring_mode"],
             "frames_processed": stats["frames_processed"],
             "processing_time_seconds": stats["processing_time_sec"],

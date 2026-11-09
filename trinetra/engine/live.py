@@ -37,10 +37,12 @@ class RunningMetric:
 class LiveEngine:
     def __init__(self, detector, tracker, polygon, vehicle_detector=None, vehicle_tracker=None,
                  anpr=None, debounce=1.2, max_gap=1.0, anpr_interval=1.0, cache_ttl=3.0,
-                 max_anpr_tracks=2, max_tracks=128, event_sink=None, zone_resolution=None):
+                 max_anpr_tracks=2, max_tracks=128, event_sink=None, zone_resolution=None,
+                 security=None, time_base="monotonic_decode"):
         self.detector, self.tracker = detector, tracker
         self.vehicle_detector, self.vehicle_tracker = vehicle_detector, vehicle_tracker
         self.anpr = anpr
+        self.security, self.time_base = security, time_base
         self.polygon = polygon  # normalized decoded-frame coordinates; None disables fencing
         self.zone_resolution = tuple(zone_resolution) if zone_resolution else None
         self.fence_suspended = False
@@ -69,6 +71,8 @@ class LiveEngine:
         self.current_tracks = []
 
     def reset_tracking(self, reason):
+        if self.security:
+            self.security.reset()
         for tracker in (self.tracker, self.vehicle_tracker):
             if tracker is not None:
                 tracker.reset()
@@ -131,7 +135,7 @@ class LiveEngine:
                 self.plate_cache[tid] = (result["observed_at"], record, relative)
                 self.plate_observations += 1
                 self.ocr_readings += bool(record.plate_text)
-                self.event_sink("anpr", record.to_dict())
+                self.event_sink("anpr", dict(record.to_dict(), observed_at=result["observed_at"], time_base=self.time_base))
         self.plate_cache = {k: v for k, v in self.plate_cache.items()
                             if k in active and now - v[0] <= self.cache_ttl}
         self.last_attempt = {k: v for k, v in self.last_attempt.items() if k in active}
@@ -177,15 +181,21 @@ class LiveEngine:
                 self.crossings += 1
                 self.event_sink("crossing", {"event_type": "ZONE_ENTRY" if inside else "ZONE_EXIT",
                     "track_id": tid, "object_class": track["class_name"], "frame_number": self.frames,
-                    "reference_point": list(point), "timestamp": datetime.now(timezone.utc).isoformat()})
+                    "reference_point": list(point), "observed_at": observed_at, "time_base": self.time_base,
+                    "timestamp": datetime.now(timezone.utc).isoformat()})
             self.positions[tid] = inside
             event = self.logger.update_track(tid, point, inside, self.frames, track["class_name"],
                                              track["confidence"], observation_time=observed_at)
             if event:
+                event.update(observed_at=observed_at, time_base=self.time_base)
                 self.event_sink("intrusion", event)
+            track["inside"] = inside
+            track["confirmed"] = tid in self.logger._currently_intruding_track_ids
         # Only adjacent observed positions count as crossings; no invented exit on loss.
         self.positions = {k: v for k, v in self.positions.items() if k in ids}
         self.logger.cleanup_stale_tracks(self.frames)
+        if self.security:
+            self.security.step(frame, tracks, observed_at)
         self._anpr_step(frame, tracks, observed_at)
         output = frame.copy()
         if self.zone is not None:
@@ -215,7 +225,7 @@ class LiveEngine:
                 cv2.putText(output, f'{text} [last {observed_at-stamp:.1f}s]', (max(0, x1), min(output.shape[0]-5, y2+15)),
                             cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 230, 255), 1)
         elapsed = time.perf_counter() - start
-        age = max(0.0, time.perf_counter() - observed_at)
+        age = max(0.0, time.perf_counter() - observed_at) if self.time_base == "monotonic_decode" else 0.0
         self.metrics["pipeline_ms"].add(elapsed * 1000)
         self.metrics["frame_age_ms"].add(age * 1000)
         cv2.rectangle(output, (0, 0), (output.shape[1], 48), (20, 20, 20), -1)
@@ -227,6 +237,8 @@ class LiveEngine:
                  "INTRUSION" if self.logger.is_active_intrusion() else "polygon")
         cv2.putText(output, f'{alert} | tracks {len(tracks)} | events {self.logger.total_events} | age {age*1000:.0f} ms',
                     (8, 38), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 120, 255) if alert == "INTRUSION" else (220,220,220), 1)
+        if self.security:
+            self.security.annotate(output, tracks, observed_at)
         return output
 
     def finish_anpr(self):
@@ -235,11 +247,13 @@ class LiveEngine:
         clean = self.anpr.close()
         # Drain the final completed result. A closed worker rejects any submit
         # attempt before touching the frame, so no further inference is started.
-        self._anpr_step(None, self.current_tracks, time.perf_counter())
+        now = time.perf_counter() if self.time_base == "monotonic_decode" else self.previous_time
+        self._anpr_step(None, self.current_tracks, now if now is not None else 0.0)
         return clean
 
     def summary(self):
         return {"frames_processed": self.frames, "intrusion_events": self.logger.total_events,
+                "security": self.security.summary() if self.security else {"faces_requested": False, "risk_requested": False},
                 "monitoring_mode": "polygon" if self.polygon is not None else "detection-only",
                 "fence_suspended": self.fence_suspended,
                 "crossings": self.crossings, "tracking_resets": self.epoch,
