@@ -25,6 +25,12 @@ env/
 venv/
 .venv/
 .venv-rtsp/
+.runtime/
+.venv-sprint/
+.venv-demo/
+data/faces/
+/data/private_validation/
+models/face/
 ENV/
 env.bak/
 venv.bak/
@@ -104,3 +110,6 @@ outputs/*
 *.cache
 CACHEDIR.TAG
 .cache/
+
+# Local source-bound fence calibration profiles
+/configs/zones/*.json

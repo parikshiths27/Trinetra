@@ -32,10 +32,12 @@ class EasyOCRProvider(OCRProvider):
         languages: Optional[List[str]] = None,
         gpu: bool = False,
         download_enabled: bool = True,
+        model_directory: Optional[str] = None,
     ):
         self.languages = languages or ["en"]
         self.gpu = gpu
         self.download_enabled = download_enabled
+        self.model_directory = model_directory
         self._reader = None  # Lazy initialization
 
     @property
@@ -49,8 +51,10 @@ class EasyOCRProvider(OCRProvider):
                     "EasyOCR is required for the EasyOCRProvider. "
                     "Install it with: pip install easyocr"
                 ) from exc
-            self._reader = easyocr.Reader(self.languages, gpu=self.gpu,
-                                         download_enabled=self.download_enabled)
+            options = dict(gpu=self.gpu, download_enabled=self.download_enabled)
+            if self.model_directory:
+                options["model_storage_directory"] = self.model_directory
+            self._reader = easyocr.Reader(self.languages, **options)
         return self._reader
 
     def read(self, image: np.ndarray) -> OCRResult:

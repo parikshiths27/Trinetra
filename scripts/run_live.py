@@ -12,14 +12,19 @@ from datetime import datetime, timezone
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from test_rtsp import SafeParser, positive_float, positive_int, parse_args as parse_url
+from trinetra.zones.configuration import add_monitoring_args, monitoring_mode, load_profile, validate_polygon
+from trinetra.engine.security import add_security_args, validate_security_args
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, recorded_source=None):
     p = SafeParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--mode", choices=("surveillance", "anpr", "unified"), default="unified")
     p.add_argument("--seconds", type=positive_float, default=30)
-    p.add_argument("--device", choices=("cuda", "cuda:0", "0", "cpu"), default="cuda:0")
+    p.add_argument("--device", choices=("auto", "cuda", "cuda:0", "0", "cpu"), default="auto")
     p.add_argument("--preview", action="store_true")
+    p.add_argument("--save-video", action="store_true", help="Record annotated output in the unique run folder")
+    p.add_argument("--video-fps", type=positive_float, default=20,
+                   help="Encoded CFR rate (default 20); timestamp pacing holds/drops annotations")
     p.add_argument("--preview-python", default=str(ROOT / ".venv-rtsp/Scripts/python.exe"))
     p.add_argument("--confidence", type=positive_float, default=.35)
     p.add_argument("--vehicle-conf", type=positive_float, default=.35)
@@ -35,25 +40,34 @@ def parse_args(argv=None):
     p.add_argument("--anpr-tracks", type=positive_int, default=2)
     p.add_argument("--max-tracks", type=positive_int, default=128)
     p.add_argument("--no-ocr", action="store_true")
-    p.add_argument("--open-timeout-ms", type=positive_int, default=5000)
-    p.add_argument("--read-timeout-ms", type=positive_int, default=2000)
+    p.add_argument("--ocr-model-dir", help="Existing EasyOCR model directory; downloads remain disabled")
+    p.add_argument("--open-timeout-ms", type=positive_int, default=20000)
+    p.add_argument("--read-timeout-ms", type=positive_int, default=5000)
+    p.add_argument("--first-frame-timeout-ms", type=positive_int, default=15000)
+    p.add_argument("--capture-retries", type=int, choices=range(4), default=1)
+    p.add_argument("--retry-delay-seconds", type=positive_float, default=1.0)
     p.add_argument("--zone", help="JSON polygon using normalized x,y coordinates from 0 to 1")
+    add_monitoring_args(p)
+    add_security_args(p)
     args = p.parse_args(argv)
+    validate_security_args(args, p)
+    try:
+        args.monitoring_mode = monitoring_mode(args)
+        args.zone_profile = load_profile(args.zone_config, source=recorded_source, camera_id=args.camera_id) if args.zone_config else None
+    except (ValueError, OSError):
+        p.error("Invalid monitoring configuration: polygon requires a zone, --camera-fixed and matching profile camera ID")
     if args.seconds > 300 or args.max_fps > 120 or args.max_tracks > 512 or args.anpr_tracks > 8:
         p.error("Live demonstration bounds exceeded")
     if max(args.confidence, args.vehicle_conf, args.plate_conf) > 1:
         p.error("Confidence must be in (0, 1]")
+    if args.video_fps > 60:
+        p.error("Encoded video FPS must not exceed 60")
+    if max(args.open_timeout_ms, args.read_timeout_ms, args.first_frame_timeout_ms) > 120000 or args.retry_delay_seconds > 10:
+        p.error("Capture timeout bounds exceeded")
     if args.zone:
         try:
             zone = json.loads(args.zone)
-            if len(zone) < 3 or len(zone) > 64 or not all(len(pt) == 2 and
-                    all(type(v) in (int, float) and 0 <= v <= 1 for v in pt) for pt in zone):
-                raise ValueError()
-            area = sum(zone[i][0] * zone[(i+1)%len(zone)][1] - zone[(i+1)%len(zone)][0]*zone[i][1]
-                       for i in range(len(zone)))
-            if abs(area) < 1e-6:
-                raise ValueError()
-            args.zone = zone
+            args.zone = validate_polygon(zone)
         except (TypeError, ValueError):
             p.error("Invalid zone")
     return args
@@ -123,12 +137,22 @@ def main(argv=None):
             if live_start is None and now - start > 180:
                 reason = "model_startup_deadline"
                 break
-            if live_start is not None and now-live_start > args.seconds + args.open_timeout_ms/1000 + 25:
+            if live_start is not None and now-live_start > (
+                    args.seconds + (args.capture_retries + 1) * (
+                        (args.open_timeout_ms + args.first_frame_timeout_ms)/1000 + args.retry_delay_seconds)
+                    + 25 + (10 if args.save_video else 0)):
                 reason = "session_deadline"
                 break
             time.sleep(.1)
     except KeyboardInterrupt:
         reason = "interrupted"
+        # Let normal session cleanup finalize optional MP4 output before using
+        # the existing hard process-tree termination fallback.
+        (directory / "stop.request").touch(exist_ok=False)
+        try:
+            process.wait(timeout=25)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
     finally:
         if process.poll() is None:
             terminate_session(process)
@@ -136,8 +160,8 @@ def main(argv=None):
     report = directory / "summary.json"
     if reason:
         with (directory / "interruption.json").open("x", encoding="utf-8") as f:
-            json.dump({"ok": False, "stop_reason": reason, "reports_may_be_partial": True}, f)
-        print(f"Stopped: {reason}. Flushed JSONL logs are retained; reports may be partial.")
+            json.dump({"ok": False, "stop_reason": reason, "reports_may_be_partial": not report.is_file()}, f)
+        print(f"Stopped: {reason}. Final report available: {report.is_file()}.")
         return 130 if reason == "interrupted" else 124
     if report.is_file():
         summary = json.loads(report.read_text(encoding="utf-8"))

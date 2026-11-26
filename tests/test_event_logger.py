@@ -201,3 +201,12 @@ def test_event_json_serialization():
         assert ev["frame_number"] == 100
         assert "timestamp" in ev
         assert ev["video_time_sec"] == 4.0  # 100 / 25
+
+
+def test_recorded_candidate_after_miss_retains_evidence_without_confirming_entry():
+    logger = IntrusionEventLogger(fps=10, debounce_seconds=.2)
+    for frame, inside in [(1, False), (2, True), (4, True)]:
+        event = logger.update_track(9, (50, 50), inside, frame, "object", .6)
+    assert event["event_type"] == "INTRUSION" and event["confirmation"] == "uncertain"
+    assert "entry_not_observed" in event["uncertainty_reasons"]
+    assert logger.update_track(9, (50, 50), True, 5, "object", .6) is None

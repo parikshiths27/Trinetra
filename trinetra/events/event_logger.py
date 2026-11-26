@@ -44,6 +44,9 @@ class IntrusionEventLogger:
         self.events = [] if max_events is None else deque(maxlen=max_events)
         self._event_count = 0
         self._inside_since: Dict[int, float] = {}
+        # An empty tuple inside a polygon requires an observed outside position
+        # and an uninterrupted transition and debounce interval.
+        self.entry_uncertainty: dict[int, tuple] = {}
 
         # Currently trespassing tracks in the latest frame
         self._currently_intruding_track_ids: set[int] = set()
@@ -55,6 +58,9 @@ class IntrusionEventLogger:
     def is_active_intrusion(self) -> bool:
         """Returns True if at least one track is currently confirmed inside the zone."""
         return len(self._currently_intruding_track_ids) > 0
+
+    def has_confirmed_entry(self) -> bool:
+        return any(self.entry_uncertainty.get(tid) == () for tid in self._currently_intruding_track_ids)
 
     def get_track_history(self, track_id: int) -> List[Tuple[int, Tuple[int, int]]]:
         """Retrieve recent trajectory points for a given track ID.
@@ -78,6 +84,7 @@ class IntrusionEventLogger:
         object_class: str,
         confidence: float,
         observation_time: Optional[float] = None,
+        quality_flags=(),
     ) -> Optional[Dict[str, Any]]:
         """Update spatial state and trajectory for an active track.
 
@@ -95,9 +102,21 @@ class IntrusionEventLogger:
         # Opt-in elapsed-time debounce for live frames; file callers retain the
         # existing consecutive-frame algorithm. Missing observations cannot
         # contribute to an unconfirmed live dwell interval.
-        if observation_time is not None and self._last_seen_frame.get(track_id) != frame_number - 1:
+        adjacent = track_id in self._last_seen_frame and self._last_seen_frame[track_id] == frame_number - 1
+        # File-mode thresholds count observed samples. Preserve those candidate
+        # records across a miss, but invalidate the evidence needed to score them.
+        if (not adjacent and observation_time is not None) or "track_class_changed" in quality_flags:
             self._inside_since.pop(track_id, None)
             self._inside_counters[track_id] = 0
+            self._states.pop(track_id, None)
+            self._currently_intruding_track_ids.discard(track_id)
+        if is_inside_zone:
+            reasons = self.entry_uncertainty.get(track_id, ("entry_not_observed",))
+            if not adjacent:
+                reasons = ("entry_not_observed",)
+            self.entry_uncertainty[track_id] = tuple(dict.fromkeys((*reasons, *quality_flags)))
+        else:
+            self.entry_uncertainty[track_id] = ()
         # 1. Update last observed frame
         self._last_seen_frame[track_id] = frame_number
 
@@ -143,6 +162,9 @@ class IntrusionEventLogger:
                         trajectory=traj_points,
                     )
                     self.events.append(event_emitted)
+                    uncertain = self.entry_uncertainty[track_id]
+                    event_emitted.update(confirmation="uncertain" if uncertain else "debounce_confirmed",
+                                         uncertainty_reasons=list(uncertain))
                     self._event_count += 1
             else:
                 # Object is already confirmed INSIDE — keep active, do NOT re-trigger event
@@ -165,7 +187,7 @@ class IntrusionEventLogger:
 
     def clear_tracking(self) -> None:
         """Forget identity/dwell state after discontinuity, retaining event history."""
-        for mapping in (self._states, self._inside_counters, self._inside_since,
+        for mapping in (self._states, self._inside_counters, self._inside_since, self.entry_uncertainty,
                         self._last_seen_frame, self._trajectories):
             mapping.clear()
         self._currently_intruding_track_ids.clear()
@@ -194,6 +216,7 @@ class IntrusionEventLogger:
         ]
 
         for t_id in stale_ids:
+            self.entry_uncertainty.pop(t_id, None)
             self._states.pop(t_id, None)
             self._inside_counters.pop(t_id, None)
             self._inside_since.pop(t_id, None)
