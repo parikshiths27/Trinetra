@@ -1,0 +1,41 @@
+# Local camera dashboard
+
+From the repository root, start the dashboard with the existing Python environment.
+
+```powershell
+Set-Location -LiteralPath 'D:\Projects\TRINETRA-Miniproject'
+& .\.venv-demo\Scripts\python.exe -B .\scripts\run_dashboard.py
+```
+
+Open http://127.0.0.1:8765/. Start RTSP broadcasting in the phone's camera app on a network reachable from the PC. Enter its RTSP or RTSPS address and select **Connect camera**. If the server inherited `RTSP_URL`, an empty address uses that value. The browser clears manually entered addresses after connection and does not store them. The application never returns the source URL. Face recognition starts off. Enable it only for a controlled session with consent from everyone visible. Disconnect or stop the server with Ctrl+C to release the worker. Closing a browser tab leaves the bounded session running for other local tabs.
+
+The default is a five-minute CPU surveillance session with no zone, recording, or risk scoring. Reconnect after the time limit. For a shorter session use `--seconds 30`. Use `--port` to select another loopback port. To use the existing risk engine and polygon events, supply a zone profile actually calibrated for this camera, its matching camera ID, `--camera-fixed`, and `--risk`. A moving phone should use detection-only monitoring. Unknown faces never add risk points.
+
+## When OpenCV connects but the dashboard reports `open_timeout`
+
+Start the dashboard from the same PowerShell session where OpenCV read the phone stream. A dashboard launched by a network-restricted runner can serve its local web page while its capture worker cannot reach the phone. The worker inherits the server's network permissions. To use the exact URL already held in that shell, set `$env:RTSP_URL = $url` before starting the server (where `$url` holds the tested address), then leave the dashboard's address field empty. Restarting is necessary for an existing server to inherit a changed environment. Keep the phone broadcasting and release any standalone test capture first.
+
+## Draw and use a fence
+
+1. Fix the phone in place and connect the camera. Select **Draw fence**, give the fence a name, and choose **Line** or **Polygon**. Tap two endpoints for a line or 3 to 64 corners in perimeter order for a polygon. The draft uses the camera image rectangle, including when it is letterboxed. Drag a vertex, undo a point, clear all points, or cancel the draft.
+2. Confirm that the view is fixed and select **Save and activate**. The worker applies changes at a processed frame boundary and draws the active fence into the MJPEG video. The dashboard shows when the change is pending. Only one fence is active per session. Use the saved-fence selector to activate another fence, edit its geometry or name, or delete it. **Deactivate** keeps the saved definition. **Clear points** only affects an unsaved draft.
+3. Start with `--risk` to display the existing rule engine's current result beside each track, and its reasons and evidence in recent events and history. Without that option the health panel shows risk scoring is off. The overlay and event stream use the existing detector and track IDs. The dashboard shows event priority with points, quality, thresholds and lifecycle. An uncertain entry has an unavailable score. A line crossing earns zero points.
+
+Fence definitions are private local data in `outputs/dashboard/fences.sqlite3`. The library uses an explicit `--camera-id` when supplied, otherwise a hash of the RTSP scheme, host, port, path and query. Userinfo is excluded; the database stores no RTSP address. Changing endpoints or query tokens can give the same camera a different library. Use a stable camera ID when needed. One source can store up to 32 fences. Updates use transactions and reject stale editor revisions. Each session has its own active geometry. A new connection requires explicit activation of a saved fence; an explicit CLI startup zone still applies as before. A resolution change suspends monitoring until the operator rechecks the view. If the resolution differs from the saved one, use **Edit** to redraw. Physical camera movement at constant resolution cannot be detected automatically.
+
+**Event semantics.** The reference point is the bottom center of the tracked box. A polygon includes its boundary. An observed outside-to-inside transition emits `ZONE_ENTRY`, and inside-to-outside emits `ZONE_EXIT`. Remaining inside does not repeat either event. A track first seen inside has no observed crossing but can still produce a debounced `INTRUSION` (default 1.2 seconds). Leaving and subsequently entering allows a new entry and confirmation. For a line, opposite sides and a crossing of the finite segment are required. Touching and returning to the same side does not count. Crossing back produces a new `LINE_CROSSING`. No geographic direction is reported. A missed track clears crossing continuity; capture reconnection, tracking resets and fence changes clear spatial history. Detector jitter or track-ID switches can still affect observations.
+
+Crossings are written to `crossings.jsonl`, debounced presence records (including uncertain entries) to `events.jsonl`, and emitted assessments to `risk_events.jsonl` in the run directory. Editable fences add `fence_id` and `fence_name` to these records, alongside the pipeline timestamp and track ID. Risk evidence describes the actual scoring inputs; there is no foreign key from an assessment to an individual crossing. A crossing or rule score cannot establish intent.
+
+## Data path
+
+The web server launches an isolated worker using the same configuration parser and `run_session` implementation as `scripts/run_live.py`. That worker opens a private capture subprocess, runs the existing detector and tracker, and sends JPEGs of the final annotated OpenCV frames and selected metadata through a private pipe. There is one active session, one latest JPEG shared by all viewers, and no frame queue per viewer. Browser refreshes attach to the current session. RTSP stays in the backend. The viewer uses an aspect-preserving MJPEG image and polls status separately, so the track panel can update on a different cadence from the video. Boxes and labels in the video always come from the frame they annotate.
+
+- `GET /api/status` returns session state, last processed frame time (UTC), resolution, dropped frames, current detector and track counts, active track records, the most recent 80 session events and 24 connection transitions. The UI renders local times. Four seconds without a new processed frame clears the live view and current tracks while capture recovers. Session health retains the last measured counts.
+- `GET /api/stream?<session-id>` streams the current session's annotated JPEGs. It returns HTTP 409 before the first live frame or for a stale session ID.
+- `POST /api/fences` accepts a session ID, current library revision and action (`save`, `activate`, `clear`, `delete`). Saving or activating requires a live frame, matching resolution and fixed-view confirmation. The status response includes the saved library and the last revision acknowledged by the worker.
+- `POST /api/connect` accepts JSON with optional `source` and boolean `faceConsent` (default false). `POST /api/disconnect` accepts an empty JSON object. Controls require the dashboard's origin and JSON content type.
+- Null face data means no current face observation. Only `possible_match` carries an accepted pseudonym. All rejected observations expose the label `Unknown`. No embeddings, face crops, gallery entries or rejected candidate names are served.
+- Each run keeps the existing pipeline's reports in ignored `outputs/dashboard/<session-id>/`. The dashboard does not read prior private validation reports or serve output directories. Keep reports on the operator's computer according to the agreed retention policy.
+
+This server binds only to 127.0.0.1 and has no user authentication. The local operator and other local processes share access. Any future remote deployment would require authenticated and authorized access, TLS, origin restrictions and a private network boundary before sharing camera data. No remote hosting or public tunnel is configured.

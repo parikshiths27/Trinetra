@@ -10,6 +10,8 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 
 import numpy as np
 
@@ -99,16 +101,21 @@ def stop_process(process):
 
 
 class LiveCapture:
-    def __init__(self, url, open_timeout_ms=5000, read_timeout_ms=2000):
+    def __init__(self, url, open_timeout_ms=20000, read_timeout_ms=5000,
+                 first_frame_timeout_ms=15000, capture_retries=1, retry_delay_seconds=1.0):
         self.frames = LatestFrame()
         self.status = "starting"
+        self.status_at = time.perf_counter()
+        self.diagnostics = deque(maxlen=32)
+        self.closing = False
         self.process = subprocess.Popen(
             [sys.executable, "-B", str(ROOT / "scripts/live_io.py"), "capture"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=child_environment(), cwd=ROOT,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         config = {"url": url, "open_timeout_ms": open_timeout_ms,
-                  "read_timeout_ms": read_timeout_ms}
+                  "read_timeout_ms": read_timeout_ms, "first_frame_timeout_ms": first_frame_timeout_ms,
+                  "capture_retries": capture_retries, "retry_delay_seconds": retry_delay_seconds}
         try:
             self.process.stdin.write(json.dumps(config).encode("utf-8") + b"\n")
             self.process.stdin.flush()
@@ -124,19 +131,35 @@ class LiveCapture:
                 meta, frame = receive_packet(self.process.stdout)
                 if frame is None:
                     self.status = meta.get("status") if meta.get("status") in (
-                        "opened", "read_failed", "open_failed", "frame_too_large", "capture_failed") else "capture_failed"
-                    if self.status != "opened":
-                        break
+                        "opening", "opened", "streaming", "retry_wait", "cancelled", "first_frame_failed",
+                        "open_timeout", "first_frame_timeout", "read_stall",
+                        "read_failed", "open_failed", "frame_too_large", "capture_failed") else "capture_failed"
+                    self.status_at = time.perf_counter()
+                    safe = {"status": self.status}
+                    for key in ("attempt", "elapsed_seconds", "open_seconds", "first_frame_seconds", "read_seconds"):
+                        value = meta.get(key)
+                        if type(value) in (int, float) and np.isfinite(value):
+                            safe[key] = value
+                    # Exception messages, URLs and arbitrary worker fields never enter reports.
+                    if "error_type" in meta:
+                        safe["error_type"] = meta["error_type"] if meta["error_type"] in (
+                            "ConnectionError", "ImportError", "ModuleNotFoundError", "ValueError",
+                            "RuntimeError", "OSError", "TimeoutError") else "Exception"
+                    self.diagnostics.append(safe)
                 else:
                     self.frames.put((meta, frame))
+        except EOFError:
+            if self.status in ("starting", "opening", "opened", "streaming", "retry_wait"):
+                self.status = "cancelled" if self.closing else "worker_crashed"
         except Exception:
-            self.status = "capture_pipe_closed"
+            self.status = "capture_protocol_failed"
         finally:
             self.frames.close()
 
     def close(self):
         # Ask the worker to release its capture between reads. A blocked backend
         # receives a bounded grace period, then OS process cleanup takes over.
+        self.closing = True
         try:
             self.process.stdin.close()
             self.process.wait(timeout=3)

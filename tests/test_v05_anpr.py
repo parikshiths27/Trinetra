@@ -181,6 +181,7 @@ def test_robustness_perspective():
 # ---------------------------------------------------------------------------
 # Phase 12, 13, 14: Detector Loading & ANPR Pipeline Integration
 # ---------------------------------------------------------------------------
+@pytest.mark.skipif(not os.path.isfile("models/anpr/plate_detector.pt"), reason="Optional local plate weights unavailable; tests never download models")
 def test_plate_detector_loads():
     # If trained model exists, test that it loads without error
     model_path = "models/anpr/plate_detector.pt"
@@ -189,6 +190,7 @@ def test_plate_detector_loads():
     assert detector.model is not None
 
 
+@pytest.mark.skipif(not os.path.isfile("models/anpr/plate_detector.pt"), reason="Optional local plate weights unavailable")
 def test_plate_detector_inference_on_synthetic_plate():
     # Create image with a high contrast rectangle simulating a plate
     img = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -207,6 +209,7 @@ def test_plate_detector_inference_on_synthetic_plate():
         assert 0.0 <= det.confidence <= 1.0
 
 
+@pytest.mark.skipif(not os.path.isfile("models/anpr/plate_detector.pt"), reason="Optional local plate weights unavailable")
 def test_anpr_processor_mode_a_with_real_detector():
     detector = UltralyticsPlateDetector()
     ocr = DummyOCR()
@@ -220,6 +223,7 @@ def test_anpr_processor_mode_a_with_real_detector():
     assert isinstance(results, list)
 
 
+@pytest.mark.skipif(not os.path.isfile("models/anpr/plate_detector.pt"), reason="Optional local plate weights unavailable")
 def test_anpr_processor_mode_b_with_real_detector():
     detector = UltralyticsPlateDetector()
     ocr = DummyOCR()

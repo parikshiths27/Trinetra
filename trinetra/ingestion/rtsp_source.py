@@ -10,7 +10,8 @@ class RTSPVideoSource(VideoSource):
 
     VALID_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://")
 
-    def __init__(self, stream_url: str, open_timeout_ms=None, read_timeout_ms=None):
+    def __init__(self, stream_url: str, open_timeout_ms=None, read_timeout_ms=None,
+                 probe_resolution=True):
         self.stream_url = stream_url.strip()
         if not any(self.stream_url.lower().startswith(scheme) for scheme in self.VALID_SCHEMES):
             raise ValueError(
@@ -51,7 +52,7 @@ class RTSPVideoSource(VideoSource):
         self.height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
         # If resolution is 0, probe first frame
-        if self.width <= 0 or self.height <= 0:
+        if probe_resolution and (self.width <= 0 or self.height <= 0):
             ret, frame = self.cap.read()
             if ret and frame is not None:
                 self.height, self.width = frame.shape[:2]

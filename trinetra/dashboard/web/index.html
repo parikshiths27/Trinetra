@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>TRINETRA · Live monitor</title><link rel="stylesheet" href="/monitor.css"><script defer src="/fences.js"></script><script defer src="/monitor.js"></script></head>
+<body>
+<header class="top"><div class="navwrap"><a class="brand" href="#monitor" aria-label="Trinetra monitor"><span class="brandmark" aria-hidden="true">◉</span>TRINETRA</a><nav aria-label="Workspace"><a href="#monitor" id="monitor-nav" aria-current="page">Live monitor</a><a href="#history" id="history-nav">Activity</a></nav><span class="local">Local workspace</span></div></header>
+<main><div id="monitor">
+<div class="pagehead"><div><p class="eyebrow">Operations / Monitor</p><h1>Camera monitor</h1></div><span class="state" id="state" role="status">Disconnected</span></div>
+<div class="layout"><section class="panel video-panel"><header class="panel-head"><h2>Live view</h2><span class="meta" id="mode">Camera feed</span></header>
+<div class="screen" id="screen"><img id="video" alt="Live phone camera with pipeline detection labels and track IDs" hidden><svg id="fence-overlay" preserveAspectRatio="xMidYMid meet" aria-label="Draw fence vertices on the camera image" hidden></svg><div id="empty"><span class="viewfinder" aria-hidden="true"><i></i></span><h3 id="empty-title">Camera disconnected</h3><p id="empty-text">Connect a camera to start monitoring.</p></div></div>
+<footer class="videofoot"><span>Last frame <strong id="last">—</strong></span><span id="resolution">—</span></footer>
+<section class="fence-tools" aria-label="Virtual fences">
+  <div class="fence-heading"><h3>Virtual fences</h3><span id="fence-state" class="meta">Camera offline</span></div>
+  <div class="fence-actions">
+    <button type="button" id="draw" disabled>Draw fence</button>
+    <label>Saved fence <select id="saved" disabled><option value="">Choose a fence</option></select></label>
+    <button type="button" id="activate" disabled>Activate</button>
+    <button type="button" id="edit" disabled>Edit</button>
+    <button type="button" id="delete" disabled>Delete</button>
+    <button type="button" id="deactivate" disabled>Deactivate</button>
+  </div>
+  <div id="draft" hidden>
+    <div class="fence-actions"><label>Name <input id="fence-name" maxlength="48" autocomplete="off"></label>
+    <label>Geometry <select id="kind"><option value="polygon">Polygon</option><option value="line">Line</option></select></label></div>
+    <p class="hint" id="instruction"></p>
+    <div class="fence-actions"><button id="save">Save and activate</button><button id="undo">Undo point</button><button id="clear">Clear points</button><button id="cancel">Cancel</button></div>
+  </div>
+  <label class="fixed"><input type="checkbox" id="fixed"> I confirm this camera view is fixed.</label>
+  <p id="fence-error" role="alert"></p>
+</section></section>
+<aside class="panel setup"><header class="panel-head"><h2>Camera source</h2><span class="protocol">RTSP</span></header>
+<form id="setup"><label for="source">Stream address</label><input type="password" aria-describedby="source-hint" id="source" name="source" autocomplete="off" spellcheck="false" placeholder="rtsp://host:port/path" maxlength="2048"><p class="hint" id="source-hint">Use the stream address from your phone camera app.</p>
+<div class="opt"><label class="option"><input type="checkbox" id="faces"><span>Face recognition</span></label><p class="hint">Enable only with consent from everyone in view.</p></div>
+<p id="problem" role="alert" hidden></p><button type="submit" id="control" disabled>Connect camera</button></form>
+<div class="health"><h3>Session health</h3><dl><dt>Frames processed</dt><dd id="frames">—</dd><dt>Dropped frames</dt><dd id="drops">—</dd><dt>Face recognition</dt><dd id="face-state">Off</dd><dt>Event priority</dt><dd id="risk-state">Unavailable</dd><dt>Intrusion events</dt><dd id="intrusions">—</dd></dl></div>
+</aside></div>
+<div class="lower"><section class="panel"><header class="panel-head"><h2>Active tracks</h2><span class="meta" id="track-count">—</span></header><div class="rows" id="tracks"><p class="placeholder">Tracks appear when the camera is live.</p></div></section>
+<section class="panel"><header class="panel-head"><h2 id="events-heading" tabindex="-1">Recent events</h2><a href="#history">View activity</a></header><div class="rows" id="events"><p class="placeholder">No events in this session.</p></div></section></div>
+</div>
+<section id="history" hidden><div class="pagehead"><div><p class="eyebrow">Operations / Activity</p><h1>Activity history</h1></div><a href="#monitor">Back to monitor</a></div><div class="panel"><header class="panel-head"><h2 id="history-list-heading" tabindex="-1">Recent activity</h2><span class="meta">Local time</span></header><div class="rows" id="history-list"></div></div></section>
+</main>
+<dialog id="timeline" aria-labelledby="timeline-title">
+  <header class="panel-head"><h2 id="timeline-title">Fence event timeline</h2><form method="dialog"><button autofocus>Close</button></form></header>
+  <div class="timeline-body">
+    <p id="timeline-context"></p>
+    <p id="timeline-decision"></p>
+    <p id="timeline-coverage" class="hint"></p>
+    <div class="timeline-scroll" tabindex="0" role="region" aria-label="Recorded events in source-time order">
+      <table id="timeline-records"><caption>Recorded events at selection. Reopen for the latest records.</caption>
+        <thead><tr id="timeline-times"><th scope="col">Source time</th></tr></thead>
+        <tbody><tr id="timeline-evidence"><th scope="row">Observed evidence</th></tr>
+        <tr id="timeline-priority"><th scope="row">Event priority</th></tr></tbody>
+      </table>
+    </div>
+  </div>
+</dialog>
+</body></html>

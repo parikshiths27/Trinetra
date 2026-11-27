@@ -40,14 +40,8 @@ class YOLODetector:
         self.imgsz = int(imgsz)
 
         # Determine target device
-        if device == "auto":
-            try:
-                import torch
-                self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            except ImportError:
-                self.device = "cpu"
-        else:
-            self.device = device
+        from trinetra.perception.device import resolve_device
+        self.device = resolve_device(device)
 
         # Load or download model
         self.model = self._load_model(self.model_path)

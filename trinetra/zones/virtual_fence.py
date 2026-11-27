@@ -122,20 +122,56 @@ class PolygonVirtualFence(VirtualZone):
 
 
 class BoundaryLine(VirtualZone):
-    """Placeholder architecture class for future line-crossing detection."""
+    """Finite tripwire. Only an observed move to the opposite side can cross."""
 
     def __init__(self, p1: Tuple[float, float], p2: Tuple[float, float], name: str = "Virtual Line"):
         self.p1 = p1
         self.p2 = p2
         self.name = name
+        self.history = {}
 
     def contains_point(self, point: Tuple[float, float]) -> bool:
-        # Future line crossing logic will check intersection with trajectory
-        return False
+        ax, ay = self.p1
+        bx, by = self.p2
+        x, y = point
+        return (self._side(point) == 0 and min(ax, bx) <= x <= max(ax, bx)
+                and min(ay, by) <= y <= max(ay, by))
+
+    def _side(self, point):
+        ax, ay = self.p1
+        bx, by = self.p2
+        return (bx-ax)*(point[1]-ay) - (by-ay)*(point[0]-ax)
+
+    def observe(self, track_id, point):
+        side = self._side(point)
+        previous = self.history.get(track_id)
+        if side == 0:
+            if previous is not None:
+                old, contact = previous
+                self.history[track_id] = old, bool(contact or self.contains_point(point))
+            return False
+        self.history[track_id] = point, None
+        if previous is None:
+            return False
+        old, contact = previous
+        old_side = self._side(old)
+        if old_side * side >= 0:
+            return False
+        if contact is not None:
+            return contact
+        # Intersection with the infinite line must lie on its finite segment.
+        fraction = old_side / (old_side - side)
+        x = old[0] + fraction * (point[0]-old[0])
+        y = old[1] + fraction * (point[1]-old[1])
+        ax, ay = self.p1
+        bx, by = self.p2
+        along = (x-ax)*(bx-ax) + (y-ay)*(by-ay)
+        return 0 <= along <= (bx-ax)**2 + (by-ay)**2
 
     def draw(self, frame: np.ndarray, is_alert: bool = False) -> np.ndarray:
         color = (0, 0, 255) if is_alert else (255, 255, 0)
         pt1 = (int(self.p1[0]), int(self.p1[1]))
         pt2 = (int(self.p2[0]), int(self.p2[1]))
         cv2.line(frame, pt1, pt2, color, 2, cv2.LINE_AA)
+        cv2.putText(frame, self.name, (max(0, pt1[0]), max(20, pt1[1]-4)), cv2.FONT_HERSHEY_SIMPLEX, .55, color, 2)
         return frame

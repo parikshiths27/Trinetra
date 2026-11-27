@@ -8,7 +8,7 @@ from trinetra.zones.virtual_fence import PolygonVirtualFence
 
 def run_threshold_experiment(
     source_path: str,
-    polygon_points: List[Tuple[float, float]],
+    polygon_points: Optional[List[Tuple[float, float]]],
     thresholds: Optional[List[float]] = None,
     model_path: str = "models/detection/yolo11n.pt",
     debounce_sec: float = 1.2,
@@ -21,7 +21,7 @@ def run_threshold_experiment(
 
     Args:
         source_path: Video file path.
-        polygon_points: Polygon virtual fence vertices.
+        polygon_points: Polygon virtual fence vertices, or None for detection-only.
         thresholds: List of confidence thresholds (defaults to [0.25, 0.35, 0.45, 0.50]).
         model_path: YOLO model weights path.
         debounce_sec: Debounce window in seconds.
@@ -54,7 +54,7 @@ def run_threshold_experiment(
             minimum_matching_threshold=0.8,
             frame_rate=int(fps),
         )
-        zone = PolygonVirtualFence(polygon=polygon_points)
+        zone = PolygonVirtualFence(polygon=polygon_points) if polygon_points is not None else None
         logger = IntrusionEventLogger(
             fps=fps,
             debounce_seconds=debounce_sec,

@@ -260,13 +260,15 @@ def test_anpr_worker_failure_does_not_block_surveillance():
     assert worker.close()
 
 
-def test_resolution_change_resets_identity_and_scales_zone():
+def test_resolution_change_resets_identity_and_suspends_zone():
     engine = LiveEngine(Detector(), Tracker(), POLYGON)
     stamp = time.perf_counter()
     engine.process(FRAME, stamp)
     engine.process(np.zeros((200, 300, 3), dtype=np.uint8), stamp+.1)
     assert engine.epoch == 1
-    assert engine.zone.polygon[0][0] == 149.5
+    assert engine.zone is None and engine.fence_suspended
+    engine.process(FRAME, stamp+.2)
+    assert engine.zone is None  # Returning to the old size cannot re-enable a moved view.
 
 
 def test_disappearing_track_clears_visible_alert_and_does_not_invent_exit():
@@ -281,7 +283,8 @@ def test_disappearing_track_clears_visible_alert_and_does_not_invent_exit():
     detector.detect = lambda frame: sv.Detections.empty()
     engine.process(FRAME, stamp+.1)
     assert not engine.logger.is_active_intrusion()
-    assert [k for k,e in events] == ["intrusion"]
+    assert [e["event_type"] for k,e in events] == ["INTRUSION", "TRACK_OBSERVATION_LOST"]
+    assert events[-1][1]["confirmation"] == "uncertain"
 
 
 def test_network_url_is_not_echoed_by_file_anpr_cli(monkeypatch, capsys):
@@ -315,6 +318,60 @@ def test_session_disconnect_flushes_reports_without_url(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "events.json").read_text()) == []
 
 
+@pytest.mark.parametrize("first_delivery,seconds,expected_stop,expected_frames", [
+    (6.0, 1, "duration_limit", 1),  # Worker startup/open exceeds the 4s read grace.
+    (None, 30, "open_deadline", 0),  # Startup still has its own finite deadline.
+    (.5, 30, "read_deadline", 1),  # Read deadline still applies after delivery.
+])
+def test_capture_deadlines_separate_startup_from_receiving(
+        tmp_path, monkeypatch, first_delivery, seconds, expected_stop, expected_frames):
+    from scripts.run_live import parse_args
+    from trinetra.engine import live_runtime
+    clock = [0.0]
+    monkeypatch.setattr(live_runtime.time, "perf_counter", lambda: clock[0])
+    config = vars(parse_args(["--mode", "surveillance", "--seconds", str(seconds)]))
+    config.update(url="rtsp://user:secret@camera/live", output_dir=str(tmp_path))
+
+    class Frames:
+        closed = False
+        received = 0
+        dropped = 0
+
+        def get(self, timeout):
+            clock[0] += .5
+            if first_delivery is not None and not self.received and clock[0] >= first_delivery:
+                self.received = 1
+                return {"captured_at": clock[0]}, FRAME
+            return None
+
+    class Capture:
+        def __init__(self, *args):
+            self.frames = Frames()
+            self.status = "starting"
+        def close(self): pass
+
+    class Engine:
+        frames = 0
+        anpr = None
+        anpr_errors = 0
+        def process(self, frame, *args):
+            self.frames += 1
+            return frame
+        def summary(self): return {"frames_processed": self.frames}
+
+    class Monitor:
+        def close(self): return {}
+
+    monkeypatch.setattr(live_runtime, "LiveCapture", Capture)
+    monkeypatch.setattr(live_runtime, "ResourceMonitor", Monitor)
+    monkeypatch.setattr(live_runtime, "build_engine", lambda *args: Engine())
+    code = live_runtime.run_session(config)
+    report = json.loads((tmp_path / "summary.json").read_text())
+    assert report["stop_reason"] == expected_stop
+    assert report["frames_processed"] == expected_frames
+    assert code == (0 if expected_stop == "duration_limit" else 1)
+
+
 def test_capture_child_suppresses_native_url_logs(tmp_path, monkeypatch):
     # Actual private pipe/child lifecycle with a fake OpenCV module. No network.
     from trinetra.ingestion.live_transport import LiveCapture
@@ -332,18 +389,66 @@ class VideoCapture:
     def open(self, url, *args):
         os.write(1, url.encode()); os.write(2, url.encode()); return True
     def isOpened(self): return True
-    def get(self, prop): return 25 if prop==5 else 10
+    def get(self, prop): return 25 if prop==5 else (640 if prop==3 else 480)
     def read(self):
         self.count+=1
-        return (True, np.zeros((10,10,3), dtype=np.uint8)) if self.count<=3 else (False,None)
+        return (True, np.zeros((480,640,3), dtype=np.uint8)) if self.count<=3 else (False,None)
     def release(self): pass
 ''', encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    capture = LiveCapture("rtsp://user:secret@camera/live")
+    capture = LiveCapture("rtsp://user:secret@camera/live", capture_retries=0)
     try:
         capture.thread.join(10)
         assert capture.frames.closed and capture.status == "read_failed"
         assert capture.frames.received == 3
-        assert capture.frames.get(0)[1].shape == (10,10,3)
+        assert capture.frames.get(0)[1].shape == (480,640,3)
     finally:
         capture.close()
+
+
+def test_uncertain_crossing_stays_unscored_through_debounce_and_resets_on_exit():
+    from trinetra.engine.security import SecurityModules
+    from trinetra.risk.engine import RiskEngine
+
+    events = []
+    detector = Detector()
+    security = SecurityModules(risk=RiskEngine())
+    engine = LiveEngine(detector, Tracker(), POLYGON, debounce=.2, security=security,
+                        event_sink=lambda kind, event: events.append(event), time_base="video_seconds")
+    def frame(sequence, x):
+        detector.box = (x, 10, x+12, 50)
+        engine.capture_sequence = sequence
+        engine.process(FRAME, sequence / 8)
+        return security.risk_cache[2]
+
+    frame(1, 10)
+    frame(3, 60)
+    frame(4, 60)
+    result = frame(5, 60)
+    assert result.score is None and not result.alert and "decoded_frames_skipped" in result.reasons
+    entry, presence = events
+    assert entry["event_type"] == "ZONE_ENTRY" and entry["quality"]["skipped_decoded_frames"] == 1
+    assert presence["confirmation"] == entry["confirmation"] == "uncertain"
+    assert presence["fence_id"] and presence["fence_name"] and presence["timestamp"]
+
+    frame(6, 10)
+    frame(7, 60)
+    frame(8, 60)
+    result = frame(9, 60)
+    assert result.score == 35 and result.confirmation == "confirmed"
+    assert [e["event_type"] for e in events[2:]] == ["ZONE_EXIT", "ZONE_ENTRY", "INTRUSION"]
+    assert events[-1]["confirmation"] == "debounce_confirmed"
+
+
+def test_line_contact_remembers_skipped_frames_until_side_is_resolved():
+    detector = Detector()
+    events = []
+    engine = LiveEngine(detector, Tracker(), None, event_sink=lambda k, e: events.append(e))
+    engine.apply_fence(1, dict(kind="line", id="line", name="Gate", resolution=[100,100],
+                               points=[[.5,0],[.5,1]]))
+    for sequence, x in [(1, 20), (3, 50), (4, 50), (5, 60), (6, 60), (7, 20)]:
+        detector.box = (x-5, 10, x+5, 75)
+        engine.capture_sequence = sequence
+        engine.process(FRAME, sequence/8)
+    assert [e["confirmation"] for e in events] == ["uncertain", "observed_transition"]
+    assert "decoded_frames_skipped" in events[0]["quality"]["contact_flags"]
