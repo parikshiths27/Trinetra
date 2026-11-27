@@ -29,6 +29,16 @@ Current tracks, recent events and history use backend assessments. Each numeric 
 
 The JSON records contain `track_id`, `observed_at`, `confirmation`, `score`, `level`, `reasons`, rule `evidence`, effective `policy` and `alert`. Emitted assessments also carry a run-local event ID. Entry evidence references confirmation time, repeat evidence includes the contributing confirmation times, and exit evidence preserves the entry/dwell/repeat breakdown. Fence and track IDs are scoped to the session. The engine consumes track observations directly.
 
+## Reviewing a fence event
+
+Select a crossing, intrusion, track-loss record or risk assessment in Recent events or Activity. The timeline takes a snapshot of the retained events when opened. Each column uses one recorded observation time. The highlighted marker identifies the selected record. The dashboard retains the newest 80 events across all event types and labels history as truncated once an older event is evicted.
+
+The **Observed evidence** row shows the recorded transition direction, debounced presence, reference point and quality fields where available. A zone entry supplies one transition time. Its previous outside observation has no separate timestamp in that record. Trajectory points have no individual observation times or membership labels. A loss marker uses the time the system recorded absence from a processed frame. The exact disappearance time is unknown. Skipped frames and observation gaps appear only when explicitly recorded.
+
+The **Event priority** row shows emitted assessments with their backend reasons, points, confirmation times and alert flags. A cell without an assessment says so. Priority between recorded assessments is unknown, including during exit decay. An uncertain candidate retains its decision when a later event on the track earns a score. A loss observation and a risk-state expiry can occupy different columns.
+
+Review is scoped to one session, track, applied fence revision, fence ID, tracking epoch and source clock. Live monotonic and video media seconds have separate origins. UTC record creation is shown separately when present. Missing scope or source time limits review to the selected record. Missing effective policy or explanatory evidence makes numeric priority unavailable. Opening the timeline reads the dashboard event history and has no effect on the detector, confirmation, scoring or alert decisions.
+
 ## Before the November 25 change
 
 The former engine accepted debounced membership as entry, including a track first seen inside. It used the same entry, dwell, repeat, clamp, level, decay, cooldown and expiry defaults. It also added 10 for the vehicle flag or a listed vehicle class, and 10 for at least 40 pixels of accumulated box-bottom movement over at least five seconds inside. The listed classes were car, sedan, truck, bus, motorcycle, vehicle, SUV, van and pickup. This made object category and image jitter capable of changing the result. The new policy removes both bonuses and requires evidence of entry. Legacy configuration keys for those rules are accepted for compatibility and cannot enable them. Historical numeric records lacking the policy or evidence needed to explain the score display as unavailable.

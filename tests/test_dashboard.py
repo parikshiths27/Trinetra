@@ -90,9 +90,9 @@ def test_annotated_jpeg_reaches_http_with_its_tracks(server, monkeypatch):
     pipe.seek(0)
     session = app.session
     session.directory = Path("test")
-    session.worker = object()
+    session.worker = SimpleNamespace(stdout=pipe)
     try:
-        session.read_worker(SimpleNamespace(stdout=pipe))
+        session.read_worker(session.worker)
         s = json.load(urlopen(url + "/api/status"))
         assert s["state"] == "Live" and s["dropped"] == 3 and s["detected"] == 2
         assert s["tracks"][0]["face"] == {"status":"possible_match","label":"test_id"}
@@ -111,6 +111,33 @@ def test_annotated_jpeg_reaches_http_with_its_tracks(server, monkeypatch):
         with session.changed:
             session.worker = None
             session.changed.notify_all()
+
+
+def test_worker_tags_events_with_applied_fence_revision_and_tracking_epoch(tmp_path, monkeypatch):
+    import sqlite3
+    import trinetra.engine.live_runtime as runtime
+
+    db = tmp_path / "fences.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE selections(session,revision,fence)")
+        connection.execute("INSERT INTO selections VALUES ('run', 2, 'null')")
+    def replay(config, on_frame, on_event, before_frame):
+        engine = SimpleNamespace(fence_revision=0)
+        engine.apply_fence = lambda revision, fence: setattr(engine, "fence_revision", revision)
+        crossing = dict(event_type="ZONE_ENTRY", track_id=1, observed_at=0, time_base="video_seconds")
+        on_event("crossing", crossing)
+        before_frame(engine)
+        on_event("crossing", crossing)
+        on_event("status", dict(event_type="TRACKING_RESET", epoch=1, reason="observation_gap"))
+        on_event("crossing", crossing)
+
+    monkeypatch.setattr(runtime, "run_session", replay)
+    pipe = io.BytesIO()
+    run_worker(dict(fence_db=str(db), output_dir=str(tmp_path / "run")), pipe)
+    events = [json.loads(line)["event"] for line in pipe.getvalue().splitlines()]
+    assert [(e["epoch"], e["fence_revision"]) for e in events] == [(0, 0), (0, 2), (1, 2), (1, 2)]
+    assert all("timestamp" not in e for e in events)
+    assert "observed_at" not in events[2]
 
 
 @pytest.mark.parametrize("reason,opening_timeout", [("open_timeout", True), ("models_failed", False)])

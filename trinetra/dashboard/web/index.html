@@ -33,7 +33,23 @@
 <div class="health"><h3>Session health</h3><dl><dt>Frames processed</dt><dd id="frames">—</dd><dt>Dropped frames</dt><dd id="drops">—</dd><dt>Face recognition</dt><dd id="face-state">Off</dd><dt>Event priority</dt><dd id="risk-state">Unavailable</dd><dt>Intrusion events</dt><dd id="intrusions">—</dd></dl></div>
 </aside></div>
 <div class="lower"><section class="panel"><header class="panel-head"><h2>Active tracks</h2><span class="meta" id="track-count">—</span></header><div class="rows" id="tracks"><p class="placeholder">Tracks appear when the camera is live.</p></div></section>
-<section class="panel"><header class="panel-head"><h2>Recent events</h2><a href="#history">View activity</a></header><div class="rows" id="events"><p class="placeholder">No events in this session.</p></div></section></div>
+<section class="panel"><header class="panel-head"><h2 id="events-heading" tabindex="-1">Recent events</h2><a href="#history">View activity</a></header><div class="rows" id="events"><p class="placeholder">No events in this session.</p></div></section></div>
 </div>
-<section id="history" hidden><div class="pagehead"><div><p class="eyebrow">Operations / Activity</p><h1>Activity history</h1></div><a href="#monitor">Back to monitor</a></div><div class="panel"><header class="panel-head"><h2>Recent activity</h2><span class="meta">Local time</span></header><div class="rows" id="history-list"></div></div></section>
-</main></body></html>
+<section id="history" hidden><div class="pagehead"><div><p class="eyebrow">Operations / Activity</p><h1>Activity history</h1></div><a href="#monitor">Back to monitor</a></div><div class="panel"><header class="panel-head"><h2 id="history-list-heading" tabindex="-1">Recent activity</h2><span class="meta">Local time</span></header><div class="rows" id="history-list"></div></div></section>
+</main>
+<dialog id="timeline" aria-labelledby="timeline-title">
+  <header class="panel-head"><h2 id="timeline-title">Fence event timeline</h2><form method="dialog"><button autofocus>Close</button></form></header>
+  <div class="timeline-body">
+    <p id="timeline-context"></p>
+    <p id="timeline-decision"></p>
+    <p id="timeline-coverage" class="hint"></p>
+    <div class="timeline-scroll" tabindex="0" role="region" aria-label="Recorded events in source-time order">
+      <table id="timeline-records"><caption>Recorded events at selection. Reopen for the latest records.</caption>
+        <thead><tr id="timeline-times"><th scope="col">Source time</th></tr></thead>
+        <tbody><tr id="timeline-evidence"><th scope="row">Observed evidence</th></tr>
+        <tr id="timeline-priority"><th scope="row">Event priority</th></tr></tbody>
+      </table>
+    </div>
+  </div>
+</dialog>
+</body></html>

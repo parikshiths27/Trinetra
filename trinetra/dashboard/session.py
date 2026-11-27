@@ -49,14 +49,15 @@ def event_view(kind, event):
         if key in event:
             item[key] = event[key]
     if kind in ("crossing", "intrusion", "status", "risk"):
-        for key in ("observed_at", "time_base", "confirmation", "uncertainty_reasons", "reason", "quality"):
+        for key in ("timestamp", "observed_at", "time_base", "frame_number", "video_time_sec", "reference_point",
+                    "object_class", "confidence", "confirmation", "uncertainty_reasons", "reason", "quality"):
             if key in event:
                 item[key] = event[key]
     if kind == "face":
         item.update(identity(event))
     if kind == "risk":
         item.update(event_id=event.get("event_id"), score=event.get("score"), level=event.get("level"), reasons=event.get("reasons", []),
-                    evidence=event.get("evidence", []), policy=event.get("policy"), alert=event.get("alert", False))
+                    evidence=event.get("evidence", []), policy=event.get("policy"), alert=event.get("alert"))
     return item
 
 
@@ -101,15 +102,30 @@ def run_worker(config, channel):
               and not security.faces.gallery_unavailable)}, jpeg.tobytes())
         engine.metrics["dashboard_pipe_ms"].add((time.perf_counter() - start) * 1000)
 
-    callbacks = dict(on_frame=frame, on_event=lambda k, e: send({"event": event_view(k, e)}))
+    # Capture the applied fence revision at emission, before the next frame packet.
+    fence_revision = 0
+    epoch = 0
+
+    def on_event(kind, event):
+        nonlocal epoch
+        if event["event_type"] == "TRACKING_RESET":
+            epoch = event["epoch"]
+        item = event_view(kind, event)
+        if kind in ("crossing", "intrusion", "risk", "status"):
+            item.update(fence_revision=fence_revision, epoch=epoch)
+        send({"event": item})
+
+    callbacks = dict(on_frame=frame, on_event=on_event)
     if "fence_db" not in config:
         return run_session(config, **callbacks)
     with closing(sqlite3.connect(config["fence_db"])) as db:
         session_id = Path(config["output_dir"]).name
         def refresh(engine):
+            nonlocal fence_revision
             row = db.execute("SELECT revision, fence FROM selections WHERE session=?", (session_id,)).fetchone()
             if row and row[0] != engine.fence_revision:
                 engine.apply_fence(row[0], json.loads(row[1]))
+                fence_revision = engine.fence_revision
         return run_session(config, before_frame=refresh, **callbacks)
 
 
@@ -130,6 +146,7 @@ class Session:
         self.http_write_ms = 0.0
         self.last_received = 0
         self.events = deque(maxlen=80)
+        self.event_count = 0
         self.activity = deque(maxlen=24)
         self.library = None
         self.environment_url = os.environ.get("RTSP_URL", "")
@@ -169,6 +186,7 @@ class Session:
             self.http_writes = 0
             self.http_write_ms = 0.0
             self.events.clear()
+            self.event_count = 0
             self.transition("Connecting", "Starting the local detector and opening the camera.")
             threading.Thread(target=self.supervise, args=(process, directory), daemon=True).start()
             try:
@@ -184,7 +202,10 @@ class Session:
             packet = json.loads(line)
             if "event" in packet:
                 with self.changed:
-                    self.events.appendleft(packet["event"])
+                    if process is not self.worker:
+                        return
+                    self.event_count += 1
+                    self.events.appendleft(dict(packet["event"], sequence=self.event_count))
                 continue
             size = packet.pop("size")
             if not 0 < size <= 32 * 1024 * 1024:
@@ -193,6 +214,8 @@ class Session:
             if len(data) != size:
                 raise EOFError
             with self.changed:
+                if process is not self.worker:
+                    return
                 if self.stopping:
                     continue
                 self.latest, self.jpeg, self.last_received = packet, data, time.monotonic()
@@ -290,6 +313,7 @@ class Session:
                     "intrusions": self.latest.get("intrusions"), "tracks": self.latest.get("tracks", []) if live else [],
                     "httpWriteMs": {"samples": self.http_writes,
                                     "mean": round(self.http_write_ms / self.http_writes, 3) if self.http_writes else None},
+                    "historyTruncated": self.event_count > len(self.events),
                     "events": list(self.events), "activity": list(self.activity)}
 
     def next_frame(self, session, previous):

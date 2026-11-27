@@ -54,6 +54,12 @@ Crossing and presence records carry timestamp, track, fence ID/name, event type 
 
 Each numeric priority in the dashboard now has backend rule contributions, effective thresholds and lifecycle evidence. Uncertain or unexplained priority displays as unavailable. The video overlay identifies uncertain entry without a standalone numeric score. [Current and previous scoring rules](RISK_ANALYSIS.md)
 
+## Event timeline verification
+
+The dashboard timeline can be verified without media or a model. The review tests compare the rendered source-time columns, scores, reasons and alert decisions to backend records. They exercise missing history, explicit quality flags, track loss and the boundaries between runs, clocks, fence revisions and tracking epochs. See [event priority](RISK_ANALYSIS.md#reviewing-a-fence-event) for the operator-facing interpretation. These checks measure fidelity to the available records. Operator comprehension, review time and field performance require separate evaluation.
+
+A JSONL-only replay of saved dashboard session `bf65efeefeda442c9be468e5414f760b` checked all six selections in the browser. The two intrusion records retained their observation times and lacked confirmation metadata. The two assessments and two expiry records retained their alert flags. All four lacked the effective policy and confirmation needed to display a numeric priority. The archive also lacks per-event fence revisions and tracking epochs, so the review displayed each record individually. The replay used the session's `events.jsonl` and `risk_events.jsonl` files from the local output archive.
+
 ## Stage profile
 
 The loopback RTSP test used real H.264 decoding, YOLO, ByteTrack, JPEG encoding and an HTTP reader with a bundled public image paced at 10 FPS. One instrumented run processed 16 frames at 10.004 FPS.
