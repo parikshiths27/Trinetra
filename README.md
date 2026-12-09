@@ -1,397 +1,227 @@
-# TRINETRA — AI-Based Video Analytics Platform for Border Surveillance
+# TRINETRA — AI-Based Video Analytics for Border Surveillance
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![YOLO11](https://img.shields.io/badge/YOLO-v11n-green.svg)](https://github.com/ultralytics/ultralytics)
-[![Tests](https://img.shields.io/badge/tests-405%20passed-brightgreen.svg)](#test-suite--verification)
+## Project Overview
 
-**TRINETRA** is an AI-based intelligent video analytics platform engineered for border surveillance and perimeter security operating over existing CCTV and IP camera infrastructure. It combines deep learning object detection, persistent multi-target tracking, virtual perimeter fencing with temporal debouncing, and an Indian Automatic Number Plate Recognition (ANPR) pipeline to deliver automated spatial sentry capabilities and actionable intrusion alerting.
+TRINETRA is a Python video-analytics prototype for border and perimeter surveillance using existing CCTV/IP camera streams and recorded video. It detects and tracks objects, evaluates their movement against a camera-specific virtual boundary, records evidence and presents events to a local operator. The project addresses the difficulty of continuously monitoring long perimeters and reviewing relevant footage.
 
-## Current implementation — November 2026
+The repository implements a bounded live pipeline, a recorded-video pipeline, optional automatic number plate recognition (ANPR) and consent-based face recognition, and a local multi-camera dashboard. These are development and demonstration capabilities; real-world surveillance accuracy and operational readiness have not been established.
 
-The implementation now includes bounded RTSP startup/retries and diagnostics,
-offline **consented volunteer** face recognition with YuNet/SFace, and explainable
-event-driven risk scores. Recognition is optional and unknown identity never raises
-risk. The installed RTX 5050/PyTorch combination is incompatible; `--device auto`
-selects CPU safely, with no dependency upgrades.
+## Key Features
 
-Start with the [Windows demo guide](docs/DEMO_GUIDE.md) for verified commands,
-[architecture](docs/ARCHITECTURE.md), [face enrollment/privacy](docs/FACE_RECOGNITION.md),
-[risk rules](docs/RISK_ANALYSIS.md), and [test/benchmark results and feature matrix](docs/SPRINT_STATUS.md).
-
-```powershell
-Set-Location E:\Projects\TRINETRA-Miniproject
-$py = '.\.runtime\python\python.exe' # recovered launcher in this workspace
-& $py scripts/check_environment.py
-& $py scripts/run_system.py --source 'C:\ConsentedVideos\demo.mp4' --mode unified --device cpu --risk --faces --face-consent --save-video --no-ocr
-& $py -m pytest tests -q
-```
-
-`run_system.py` unifies recorded video with the live processing engine, including
-vehicles/ANPR. `run_video.py` retains its original recorded workflow and accepts
-`--faces --face-consent --risk` too. Live input uses `run_live.py` and `RTSP_URL`.
-Face/risk outputs are run-local JSONL; enrollment embeddings stay in ignored
-`data/faces/`. No real camera or volunteer accuracy results are claimed for this sprint.
-
----
-
-## Problem Statement & Overview
-
-Border perimeters and secure facilities span vast geographical boundaries that require 24/7 spatial monitoring. Deploying specialized proprietary sensor grids or continuous human patrols across every sector is cost-prohibitive. While optical CCTV and IP cameras are widely deployed, standard surveillance streams lack automated spatial intelligence:
-- **High False Alarm Rates**: Environmental motion, shifting shadows, swaying foliage, and animals trigger frequent false alarms in standard motion detectors.
-- **Occlusions & Identity Loss**: Intermittent obstacles cause traditional trackers to lose persistent targets, resulting in missed breaches or repeated fragmented alerts.
-- **Perspective Distortion**: Simple bounding-box collision detection triggers false alarms when a target's head or torso intersects a fence boundary while their physical ground contact remains outside.
-- **Vehicle Intelligence Gaps**: In transit corridors and border gates, security teams require vehicle identification and license plate recognition that functions despite steep camera angles and challenging Indian plate formatting.
-
-**TRINETRA** addresses these operational requirements by converting existing RTSP and recorded video streams into autonomous spatial sentinels.
-
----
+| Area | Implemented capability |
+|---|---|
+| Ingestion | Recorded video and RTSP/RTSPS sources; bounded live capture, timeouts, retries, health reporting and recovery. |
+| Perception | YOLO detection, ByteTrack IDs, configurable confidence and inference size; optional vehicle, plate and OCR processing. |
+| Perimeters | Fixed-view polygon zones and dashboard-drawn finite lines; ground-contact points, crossing observations, dwell and evidence-aware event classification. |
+| Operations | Four independent dashboard camera slots, annotated MJPEG views, optional recordings, per-camera fence management and local review. |
+| Evidence | JSON/JSONL event streams, run summaries, classified-event history, operator acknowledgement, notes and resolution. |
+| Optional analysis | Consented offline face enrollment/matching and explainable rule-based risk scoring. |
+| Evaluation | Tests, synthetic replay, annotated-event evaluation, ANPR experiments and timing utilities. |
 
 ## System Architecture
 
-The video source abstraction is decoupled from perception, tracking, and spatial logic:
-
-```
-                           VideoSource Ingestion
-                                     │
-                     ┌───────────────┴───────────────┐
-                     ▼                               ▼
-            Recorded Video Files            Network IP Streams
-            (.mp4, .avi, .mkv, .mov)       (rtsp://, rtsps://, http://)
-                     │                               │
-                     └───────────────┬───────────────┘
-                                     ▼
-                          Normalized Video Stream
-                                     │
-                     ┌───────────────┴───────────────┐
-                     ▼                               ▼
-          Surveillance Detector               Vehicle Detector
-         (Ultralytics YOLO11n)             (UVH-26 / YOLO11 COCO)
-                     │                               │
-                     ▼                               ▼
-             ByteTrack Tracker                 Vehicle Crops
-          (Persistent Track IDs)                     │
-                     │                               ▼
-                     ▼                     YOLO11 Plate Detector
-          Polygonal Virtual Fence          (IURS-NPDS fine-tuned)
-         (Ground Contact Points)                     │
-                     │                               ▼
-                     ▼                          EasyOCR Engine
-             Intrusion Debounce             (PlateTextNormalizer)
-               State Machine                         │
-                     │                               ▼
-                     ▼                    Track Plate Integrator
-             Confirmed Intrusion           (Temporal Aggregation)
-                     │                               │
-                     └───────────────┬───────────────┘
-                                     ▼
-                        Output & Telemetry Dispatch
-               ┌─────────────────────┼─────────────────────┐
-               ▼                     ▼                     ▼
-          JSON Events         Annotated Video        Real-Time HUD
-      (outputs/events.json) (outputs/result.mp4)   (Live Diagnostic)
+```mermaid
+flowchart LR
+    A[Existing CCTV / RTSP sources] --> B[Bounded stream ingestion]
+    F[Recorded video] --> B
+    B --> C[YOLO object detection]
+    C --> D[ByteTrack multi-object tracking]
+    D --> E[Perimeter geometry and temporal rules]
+    E --> G[JSONL evidence and events]
+    G --> H[SQLite history and review]
+    H --> I[Local operator dashboard]
+    D -. optional .-> J[Vehicle / plate detection and OCR]
+    D -. optional .-> K[Consented face matching and risk rules]
+    J --> G
+    K --> G
+    B --> L[Capture health and recovery]
+    L --> E
+    D --> I
 ```
 
----
+The dashboard runs a separate bounded surveillance session for each camera slot. Its browser stream carries annotated JPEG frames. The shared live engine also powers `run_live.py` and `run_system.py`; `run_video.py` retains a separate legacy polygon/event workflow.
 
-## Core Features & Capabilities
+## Processing Pipeline
 
-- **Polygonal Virtual Fencing**: Define arbitrary 2D polygon boundaries. Spatial collision evaluates the **bottom-center ground-contact reference point** (`((x1 + x2)/2, y2)`), avoiding false alerts from upper-body camera perspective tilt.
-- **Temporal Debounce State Machine**: Confirms breaches only after a target continuously remains inside the restricted zone for a configurable duration (`debounce_seconds`), filtering momentary tracking flickers.
-- **Persistent Multi-Target Tracking**: ByteTrack assigns stable IDs across occlusions, maintaining trajectory history buffers for downstream analysis.
-- **Two-Stage Indian ANPR Pipeline**:
-  - *Vehicle Detection*: Localizes vehicle bounding boxes using fine-grained surveillance models (UVH-26) or COCO categories.
-  - *Plate Detection*: YOLO11n fine-tuned on authentic Indian license plates (IURS-NPDS).
-  - *Character Recognition*: EasyOCR engine paired with a domain-specific `PlateTextNormalizer` handling Indian plate formats and alphanumeric disambiguation.
-  - *Temporal Track Integration*: Aggregates plate readings across consecutive video frames to associate plates with tracked vehicles.
-- **Decoupled Stream Ingestion**: Uniform `VideoSource` interface supporting local video files, RTSP/RTSPS cameras, and HTTP MJPEG streams. *(Standard laptop/desktop webcams are rejected by design to prevent non-surveillance usage).*
-- **HUD & Continuous Video Export**: Renders a diagnostic Heads-Up Display showing active track counts, FPS, and zone breaches, exporting annotated MP4 video (`outputs/result.mp4`, `outputs/anpr_video/annotated_video.mp4`).
-- **Optional Consented Faces**: Offline YuNet/SFace, quality rejection, multi-image volunteer enrollment, deletion, threshold/ambiguity rejection, and track-safe recognition caching.
-- **Explainable Risk**: Configurable zone-event/dwell/reentry/movement rules, evidence, cooldown, decay and bounded track lifecycle. Scores are not probabilities.
+1. A file or network source is opened and decoded. Live capture uses isolated workers, deadlines, bounded retries and frame freshness controls.
+2. YOLO returns class-labelled boxes and confidence scores; ByteTrack associates detections over time. Track IDs are local to a camera and tracking epoch.
+3. For an active fixed-view fence, the bottom centre of each box is evaluated against polygon or finite-line geometry. Transitions and proximity observations feed the temporal classifier; legacy polygon occupancy also uses a debounce window.
+4. Optional modules process vehicle crops for plates/OCR, match consented face embeddings, or score configured risk rules. These modules are separate from the contextual perimeter classifier.
+5. Events, evidence and health/status information are written to run-local files. Dashboard perimeter history is indexed in SQLite; an operator can inspect and review it while viewing annotated frames.
+6. Gaps, camera interruptions, fence edits and tracking resets can end continuity; the classifier records incomplete evidence rather than assuming what occurred.
 
----
+## Models and Algorithms
 
-## Version Milestone Summary
+| Model / Algorithm | Type | Purpose | Framework / Implementation | Status |
+|---|---|---|---|---|
+| YOLO11n | Deep-learning detector | Frame to object boxes, classes and confidence | Ultralytics YOLO / PyTorch; `models/detection/yolo11n.pt` | Implemented; standard pretrained checkpoint, configurable path |
+| UVH-26-MV-YOLOv11-S | Deep-learning detector | Frame to fine-grained vehicle boxes/classes | Ultralytics / PyTorch; `models/vehicle/weights/YOLOv11-S/UVH-26-MV-YOLOv11-S.pt` | Optional pretrained vehicle checkpoint for ANPR |
+| YOLO11n plate detector | Deep-learning detector | Vehicle crop to plate boxes/confidence | Ultralytics / PyTorch; `models/anpr/plate_detector.pt` | Optional; training script fine-tunes YOLO11n on prepared IURS-NPDS data; checkpoint provenance must be verified separately |
+| EasyOCR | Deep-learning OCR | Plate crop to text and confidence | EasyOCR / PyTorch; cached EasyOCR weights or `--ocr-model-dir` | Optional; live downloads disabled |
+| YuNet | Deep-learning face detector | Image/person crop to face boxes and landmarks | OpenCV `FaceDetectorYN`; `models/face/face_detection_yunet_2023mar.onnx` | Optional pretrained ONNX model |
+| SFace | Deep-learning face recognition | Aligned face to embedding; compare with enrolled embeddings | OpenCV `FaceRecognizerSF`; `models/face/face_recognition_sface_2021dec.onnx` | Optional pretrained ONNX model; explicit consent required |
+| ByteTrack | Multi-object tracking | Detection boxes to associated track IDs | `supervision.ByteTrack` | Implemented |
+| Polygon and finite-line geometry | Conventional computer vision | Ground-point containment, distance and side/segment transitions | OpenCV and geometric calculations | Implemented; fixed camera required |
+| Temporal perimeter classifier | Rule-based state machine | Track observations to crossing, retreat, loitering and incomplete-evidence events | `trinetra/events/perimeter.py` | Implemented in shared live engine |
+| Occupancy debounce and risk rules | Rule-based | Confirm sustained polygon occupancy; produce explainable priority scores | Event logger and configurable risk engine | Implemented; risk is optional and not a probability |
+| Plate normalization and track integration | Rule-based | Normalize candidate Indian plate text and associate readings with tracks | Regex/character heuristics and temporal aggregation | Optional ANPR processing |
 
-| Version | Milestone | Key Capabilities Delivered |
-|---|---|---|
-| **V0.1** | Foundation Pipeline | Video source abstraction, YOLO11n detection, ByteTrack tracking, virtual fence geometry, debounce state machine, and JSON event logging. |
-| **V0.2** | Surveillance Validation | Validation framework, ground-truth evaluation metrics, failure report generation, and telemetry collectors. |
-| **V0.3** | Tracking Optimization | Small-object inference scaling (`imgsz=640/960/1280`) and configurable tracking retention buffers (`lost_track_buffer=30/60/90`). |
-| **V0.4** | ANPR Prototype | Provider-decoupled ANPR architecture, vehicle cropping, plate detector interface, EasyOCR integration, and Indian text normalizer. |
-| **V0.5** | Trained Plate Detector | YOLO11n trained on authentic Indian plates (IURS-NPDS), training pipeline, dataset preparation, and synthetic fixture generation. |
-| **V0.5.1** | CCTV Diagnostic | Empirical CCTV degradation diagnostic measuring performance across blur, noise, downsampling, and perspective changes. |
-| **V0.5.2** | External Generalization | Cross-dataset generalization evaluation against external Indian plate benchmarks (DataCluster). |
-| **V0.5.3** | Generic Video ANPR | Dataset-agnostic video diagnostic pipeline (`run_anpr_video.py`), UVH-26 fine-grained vehicle detector, and multi-frame track integrator. |
-| **V0.5.4** | Annotated Video Export | Continuous annotated MP4 video export with real-time HUD telemetry overlay and VideoWriter lifecycle management. |
+Model files present in a local checkout may be ignored by Git and are not guaranteed to accompany a clone. The standalone plate detector can fall back to generic `yolov8n.pt` when plate weights are missing; that fallback is not a trained plate detector. Live and unified runners instead check for their required local checkpoints. Face ONNX files run through OpenCV, not ONNX Runtime; the environment checker can report ONNX Runtime if separately installed. Training, synthetic benchmarks and evaluation scripts are utilities, not additional live models. No separate action-recognition, re-identification or learned event-classification model is implemented.
 
----
+## Perimeter Event Intelligence
+
+The shared live engine classifies observations for one active fence per camera. Distances are measured in decoded-frame pixels. A polygon transition uses exterior/interior; a finite line uses its ordered sides, not geographic direction.
+
+| Classification | Generation condition |
+|---|---|
+| `CONFIRMED_CROSSING` | A valid line or polygon transition reaches the opposite strict side for the configured number of consecutive observations without disqualifying quality flags. |
+| `APPROACH_AND_RETREAT` | Distance decreases by at least one fifth of the proximity radius, then the track leaves the band on its entry side without a transition. |
+| `LOITERING_NEAR_PERIMETER` | A continuous proximity visit reaches the dwell threshold; emitted once per visit. |
+| `POSSIBLE_CROSSING_UNCERTAIN` | A transition has quality flags, reverses before confirmation, or ends incomplete; a very close approach that loses continuity may also qualify. |
+| `TRACK_LOST_NEAR_PERIMETER` | A track disappears during a proximity visit and the loss is not classified as a possible crossing. |
+| `CAMERA_UNAVAILABLE_DURING_EVENT` | Capture interruption affects an active proximity visit or pending transition; affected tracks can be combined into one incident. |
+
+Track loss concerns one object's missing observations; camera unavailability concerns the source and can affect multiple tracks. Skipped frames, observation gaps or an incomplete transition can make a crossing uncertain without proving either an outage or occlusion. Records include timelines, continuity and missing-evidence explanations. A track first seen inside a polygon may trigger legacy debounced occupancy but does not establish an observed crossing. See [perimeter intelligence](docs/PERIMETER_INTELLIGENCE.md) for details.
 
 ## Technology Stack
 
-- **Language**: Python 3.11+
-- **Computer Vision**: OpenCV (`opencv-python`), Supervision (`supervision`)
-- **Deep Learning Framework**: Ultralytics YOLO (`ultralytics`), PyTorch (`torch`)
-- **Multi-Object Tracking**: ByteTrack (via Supervision / Ultralytics)
-- **Optical Character Recognition**: EasyOCR (`easyocr`)
-- **Configuration & Testing**: PyYAML (`pyyaml`), PyTest (`pytest`)
+| Category | Technologies |
+|---|---|
+| Language | Python; JavaScript, HTML and CSS for the dashboard |
+| ML and computer vision | Ultralytics, PyTorch, OpenCV, Supervision, NumPy, EasyOCR |
+| Backend | Python standard-library HTTP server and worker processes |
+| Frontend | Browser JavaScript, HTML and CSS |
+| Persistence | JSON, JSONL and SQLite |
+| Video streaming | OpenCV video capture, RTSP/RTSPS and browser MJPEG |
+| Testing and tooling | pytest, PyYAML, dataset preparation, training, replay and benchmark scripts |
 
----
+## Repository Structure
 
-## Project Structure
-
-```
-TRINETRA-Miniproject/
-├── trinetra/                 # Core Python package
-│   ├── config.yaml           # Central system configuration
-│   ├── ingestion/            # VideoSource abstractions (File, RTSP, HTTP)
-│   ├── perception/           # YOLO detector & ByteTrack tracker
-│   ├── zones/                # Polygonal virtual fences & ground reference geometry
-│   ├── events/               # Intrusion state machine & JSON event logging
-│   ├── engine/               # Surveillance pipeline orchestrator & HUD renderer
-│   ├── anpr/                 # Two-stage ANPR pipeline
-│   │   ├── plate_detector.py # Ultralytics plate detector integration
-│   │   ├── ocr.py            # EasyOCR provider implementation
-│   │   ├── normalizer.py     # Indian plate text normalizer & regex heuristics
-│   │   ├── track_integrator.py # Multi-frame vehicle track & plate temporal integrator
-│   │   └── video_diagnostic.py # Video ANPR diagnostic & annotated export pipeline
-│   └── evaluation/           # Ground-truth evaluation, metadata, & telemetry
-├── configs/                  # Training configurations (anpr_train.yaml)
-├── models/                   # Model weight directories (.gitkeep placeholders)
-│   ├── detection/            # General object detector (yolo11n.pt)
-│   ├── anpr/                 # Plate detector (plate_detector.pt)
-│   └── vehicle/              # Fine-grained vehicle weights
-├── data/                     # Surveillance inputs & dataset directories (.gitkeep)
-│   ├── raw/                  # Video inputs
-│   ├── annotations/          # Event ground-truth files
-│   └── anpr/fixtures/        # Synthetic test fixtures generator
-├── outputs/                  # Runtime event logs, videos, and diagnostic reports
-├── scripts/                  # CLI utilities for surveillance, ANPR, and evaluation
-│   ├── run_video.py          # Main surveillance & virtual fence entrypoint
-│   ├── run_anpr_video.py     # Video ANPR diagnostic & annotated video CLI
-│   ├── run_anpr.py           # Single-image / directory ANPR CLI
-│   ├── evaluate_anpr.py      # Plate detection & OCR evaluation script
-│   ├── train_anpr.py         # Plate detector fine-tuning script
-│   ├── prepare_anpr_dataset.py # IURS COCO-to-YOLO conversion script
-│   └── create_test_video.py  # Synthetic surveillance test video generator
-└── tests/                    # Automated test suite (215 tests, 100% passing)
+```text
+trinetra/
+  config.yaml             Detection, tracker and legacy event defaults
+  ingestion/              File and live video sources, capture and recording
+  perception/             YOLO detector and ByteTrack wrapper
+  zones/                  Fence geometry and source-bound profiles
+  events/                 Legacy logging and contextual perimeter events
+  engine/                 Recorded/live orchestration and optional security modules
+  anpr/                   Plate detection, OCR and integration
+  faces/                  Face backend, enrollment gallery and matching
+  risk/                   Rule-based risk scoring
+  dashboard/              Local HTTP server, review, fences and browser assets
+  evaluation/             Metrics, telemetry and perimeter replay
+scripts/                  Runners, setup, training and evaluation tools
+configs/                  Zone profiles, risk rules and ANPR training settings
+models/                   Local checkpoint locations
+data/                    Input and dataset locations
+outputs/                  Generated results
+tests/                   Automated tests
+docs/                    Existing detailed guides
+requirements.txt          General dependencies
+requirements-demo.txt     Pinned demonstration environment dependencies
 ```
 
----
+## Installation and Setup
 
-## Installation & Environment Setup
+The examples use PowerShell from the repository root. Python 3.11 is used by the project's demo environment; install Git and a Python environment capable of running the dependencies. A reachable RTSP/RTSPS source is needed for live camera use. CPU is supported; accelerator support depends on the installed PyTorch build.
 
-### Prerequisites
-- Python 3.11 or higher
-- NVIDIA CUDA-compatible GPU (recommended for real-time video; CPU execution is fully supported)
-
-### 1. Clone & Install Dependencies
-```bash
+```powershell
 git clone https://github.com/parikshiths27/Trinetra.git
-cd Trinetra
-
-pip install -r requirements.txt
+Set-Location Trinetra
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/check_environment.py
 ```
 
-### 2. Model Setup
-- **Surveillance Detector**: On first execution, YOLO11n weights automatically download from Ultralytics to `models/detection/yolo11n.pt`.
-- **ANPR Plate Detector**: Place trained plate detection weights at `models/anpr/plate_detector.pt`.
-- **Vehicle Detector (Optional)**: Fine-grained vehicle weights can be placed at `models/vehicle/weights/YOLOv11-S/UVH-26-MV-YOLOv11-S.pt`.
+Place the checkpoints needed by the selected mode at the paths in the model table. In particular, dashboard surveillance requires `models/detection/yolo11n.pt`; unified/ANPR live mode additionally requires the vehicle and plate checkpoints. The ordinary detector can attempt an Ultralytics download when missing, but the bounded live runners require local files and disable automatic downloads. For optional faces, download the two OpenCV models with:
 
----
-
-## Usage Guide
-
-For the bounded RTSP surveillance, vehicle/ANPR, and unified live workflows, see
-[Live surveillance integration](docs/LIVE_SURVEILLANCE.md). The live runner uses
-the existing CUDA interpreter for inference and `.venv-rtsp` for its GUI viewer.
-Optional `--save-video` records timestamp-paced annotated MP4 output in each unique
-live run folder; recording is disabled by default and independent of `--preview`.
-
-**Virtual fencing is now opt-in.** With no zone, recorded, live and experiment
-runners use detection-only (tracking, annotated output and telemetry continue).
-Use the [visual zone-selection workflow](docs/VIRTUAL_FENCING.md) to save a polygon
-for a particular video or fixed camera. Polygon commands require `--camera-fixed`.
-Physical-camera AI validation and live performance measurements are pending.
-
-### 1. Perimeter Surveillance & Virtual Fencing
-
-Run intrusion detection on a recorded video:
-```bash
-python scripts/run_video.py --source data/raw/surveillance_sample.mp4
+```powershell
+.\.venv\Scripts\python.exe scripts/setup_face_models.py --download
 ```
 
-Monitor a live IP CCTV camera (RTSP stream):
-```bash
-python scripts/run_video.py --source "rtsp://192.168.1.100:554/live/ch0"
+EasyOCR may require its own cached weights; use `--ocr-model-dir` for an existing model directory or `--no-ocr`. `requirements-demo.txt` describes a separate pinned demo setup; consult the [demo guide](docs/DEMO_GUIDE.md) before installing it.
+
+## Running the Application
+
+Start the loopback-only dashboard and open **http://127.0.0.1:8765/**:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_dashboard.py
 ```
 
-Custom polygon boundary and execution flags:
-```bash
-python scripts/run_video.py \
-    --source data/raw/surveillance_sample.mp4 \
-    --zone "[[100, 200], [1100, 200], [1100, 700], [100, 700]]" \
-    --camera-fixed \
-    --debounce 1.5 \
-    --confidence 0.35 \
-    --output outputs/result.mp4 \
-    --events-output outputs/events.json \
-    --no-display
+Enter a camera's RTSP/RTSPS address in its dashboard slot and connect. Camera 1 can instead inherit `RTSP_URL` from the server environment. Slots 2–4 accept their own addresses. Each session defaults to a maximum of 300 seconds and uses CPU; use `--seconds 30`, `--port 8765` or `--no-risk` as needed. Connect a fixed camera before drawing and activating a line or polygon. Stop the server with Ctrl+C. See the [dashboard guide](docs/DASHBOARD.md).
+
+For a bounded live run or a recorded file using the shared engine:
+
+```powershell
+$env:RTSP_URL = 'rtsp://camera-host:554/stream'
+.\.venv\Scripts\python.exe scripts/run_live.py --mode surveillance --device cpu --seconds 30
+.\.venv\Scripts\python.exe scripts/run_system.py --source 'C:\Videos\sample.mp4' --mode surveillance --device cpu
 ```
 
-### 2. Video ANPR & License Plate Recognition
+Replace example paths and addresses with real sources. Use `--help` on each runner for its options. RTSP credentials should be handled as sensitive data.
 
-Run the ANPR diagnostic pipeline on surveillance video with continuous annotated MP4 export:
-```bash
-python scripts/run_anpr_video.py \
-    --source data/raw/traffic_gate.mp4 \
-    --save-video \
-    --save-visualizations \
-    --sample-fps 2.0
+## Configuration
+
+| Setting | Default / use |
+|---|---|
+| `trinetra/config.yaml` | Defaults for the legacy recorded runner: model path, confidence `0.35`, image size `640`, target classes, tracker and output settings. |
+| `--zone`, `--zone-config`, `--camera-id`, `--camera-fixed` | Live/shared polygon configuration. `--zone` uses normalized coordinates; profiles bind a polygon to a video or camera. No zone means detection-only. Dashboard supports saved lines and polygons. |
+| `--confidence`, `--vehicle-conf`, `--plate-conf` | Live detection thresholds: `0.35`, `0.35`, `0.25`. |
+| `--track-buffer`, `--debounce`, `--max-gap` | Live tracker retention (30 frames), legacy occupancy confirmation (1.2 s), and observation-gap reset (1 s). |
+| Fence `perimeter.proximity_px` | Default 24 pixels; allowed 1–512. |
+| Fence `perimeter.loiter_seconds` | Default 10 seconds; allowed 0.1–3600. |
+| Fence `perimeter.confirmation_observations` | Default 2; allowed 1–30 whole observations. |
+| Fence `perimeter.loss_timeout_seconds` | Default 1 second; allowed 0.1–60. |
+| `--open-timeout-ms`, `--read-timeout-ms`, `--first-frame-timeout-ms` | Live defaults: 20000, 5000 and 15000 ms. `--capture-retries` defaults to 1; retry delay defaults to 1 second. |
+| `configs/risk_rules.json` | Risk rules and thresholds; scores are explainable rule outputs. |
+
+The perimeter settings are saved with fence definitions and are distinct from polygon occupancy debounce. A fixed view must be recalibrated after camera movement; resolution changes suspend monitoring. See [virtual fencing](docs/VIRTUAL_FENCING.md) and [live surveillance](docs/LIVE_SURVEILLANCE.md).
+
+## API Reference
+
+The local dashboard server binds to `127.0.0.1`; control POSTs require same-origin JSON. Unprefixed routes address camera 1. Prefix the API path with `/camera/2`, `/camera/3` or `/camera/4` for other slots.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/` | Dashboard page; CSS and JavaScript assets are also served locally. |
+| GET | `/api/status` | Session state, health, activity and perimeter status. |
+| GET | `/api/stream?<session>` | Annotated multipart MJPEG for the current live session. |
+| GET | `/api/perimeter?hours=24&class=CONFIRMED_CROSSING&offset=0` | Filtered event history and counts; hours can be 1, 24 or 168. |
+| GET | `/api/perimeter?id=<event_id>` | Event evidence and review details. |
+| POST | `/api/connect` | Connect a camera session. |
+| POST | `/api/disconnect` | Disconnect the selected session. |
+| POST | `/api/fences` | Save, activate, deactivate or delete a fence. |
+| POST | `/api/perimeter/review` | Acknowledge, add a note or resolve an event using its revision. |
+
+Review changes do not alter original classifications. A stale review revision is rejected. Fence definitions and reviews are stored in `outputs/dashboard/fences.sqlite3` and `outputs/dashboard/perimeter-review.sqlite3`; run-local `perimeter.jsonl` is re-indexed on dashboard startup where available.
+
+## Testing and Evaluation
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests -q
+.\.venv\Scripts\python.exe -m trinetra.evaluation.perimeter --output outputs/perimeter-results.json
+.\.venv\Scripts\python.exe scripts/benchmark_system.py --device cpu --output outputs/benchmark.json
 ```
 
-Run ANPR on static images:
-```bash
-python scripts/run_anpr.py --source data/anpr/sample_vehicle.jpg --output-dir outputs/anpr
+The perimeter replay uses controlled tracked-point fixtures to exercise classification and reporting; it does not measure detector/tracker accuracy or operational false-alarm rates. The synthetic benchmark reports timing, not accuracy. The repository also contains ANPR dataset preparation, `scripts/train_anpr.py`, `scripts/evaluate_anpr.py`, video diagnostics and ground-truth evaluation utilities; use their `--help` and supply appropriate data and checkpoints. Tests verify software behavior and are not field-performance measurements. Existing historical results in [perimeter intelligence](docs/PERIMETER_INTELLIGENCE.md) are specific to their described fixtures and environment.
+
+## Limitations
+
+- The dashboard and live runner are bounded demonstrations, not continuous unattended deployment systems. Camera recovery is bounded and source availability depends on the network and decoder.
+- Detection, tracking, face matching and OCR can fail under occlusion, poor lighting, small targets, camera motion or domain shift. Track IDs are not persistent identities.
+- Perimeter geometry is image-space and camera-specific; no geographic calibration or automatic detection of camera movement at unchanged resolution is provided. No keyframe image archive is created for contextual events.
+- Missing observations cannot establish a crossing or prove occlusion. Risk scores and evidence labels are not probabilities.
+- Local checkpoints, OCR assets, labeled data and suitable cameras must be supplied. Generic fallback weights are unsuitable for plate detection.
+- Real-world detection accuracy, long-duration false-alarm rates, multi-camera throughput and deployment performance require independent field validation. Face use requires consent and appropriate data handling.
+
+## Future Scope
+
+Potential work includes longer field trials with annotated footage, improved camera-motion detection and calibration, operational deployment and continuous monitoring, expanded review/evidence workflows, and independently validated model improvements. These are plans, not claims of current capability.
+
+## Project Citation
+
+```text
+[Author names]. TRINETRA: AI-Based Video Analytics for Border Surveillance.
+[Institution], [Year]. https://github.com/parikshiths27/Trinetra
 ```
-
-Evaluate plate detector against benchmark annotations:
-```bash
-python scripts/evaluate_anpr.py --dataset-dir data/anpr/iurs_yolo --weights models/anpr/plate_detector.pt
-```
-
----
-
-## Configuration Reference
-
-Default settings are configured via [`trinetra/config.yaml`](trinetra/config.yaml):
-
-```yaml
-model:
-  path: "models/detection/yolo11n.pt"
-  confidence: 0.35
-  device: "auto"              # "auto", "cuda", or "cpu"
-  imgsz: 640                  # Inference resolution (640, 960, 1280)
-  target_classes: ["person", "car", "motorcycle", "bus", "truck"]
-
-tracker:
-  track_activation_threshold: 0.25
-  lost_track_buffer: 30       # Frames lost track remains active (30 ≈ 1.25s at 24 FPS)
-  minimum_matching_threshold: 0.8
-
-# No default zone. Use --zone-config or --zone plus --camera-fixed.
-
-event:
-  debounce_seconds: 1.2       # Required duration inside zone before alert trigger
-  stale_track_timeout: 30     # Frame timeout before unobserved tracks are purged
-  trajectory_history_len: 15  # Rolling trajectory coordinate buffer
-
-output:
-  video_path: "outputs/result.mp4"
-  events_path: "outputs/events.json"
-```
-
----
-
-## Structured Event Telemetry
-
-Confirmed perimeter intrusions produce clean, structured event records in `outputs/events.json`:
-
-```json
-[
-  {
-    "event_type": "INTRUSION",
-    "track_id": 7,
-    "object_class": "person",
-    "confidence": 0.882,
-    "frame_number": 142,
-    "timestamp": "2026-10-09T14:22:19.868651+00:00",
-    "video_time_sec": 5.68
-  }
-]
-```
-
----
-
-## Evaluation Results & Qualifications
-
-### Static Benchmark Evaluation
-- **Dataset**: IURS-NPDS (Indian Number Plate Dataset, 19,309 images).
-- **Plate Detection**: Fine-tuned YOLO11n evaluated on 802 held-out test images achieved high plate recall across standard vehicle classes.
-- **External Generalization**: Evaluated on the DataCluster Indian Number Plate test split to quantify cross-dataset domain shifts.
-
-### Video Diagnostic Conversion Rates
-Surveillance footage in the wild (e.g., CCTV gate recordings) lacks ground-truth plate annotations. The video diagnostic pipeline (`scripts/run_anpr_video.py`) measures empirical **conversion rates** across pipeline stages:
-$$\text{Vehicle Detection} \xrightarrow{\text{plate conversion}} \text{Plate Detection} \xrightarrow{\text{OCR conversion}} \text{Recognized Text}$$
-Diagnostic logs report conversion efficiency and plate pixel area distribution rather than ground-truth precision/recall.
-
-> [!NOTE]
-> **Operational Qualification**: TRINETRA is an applied computer vision research prototype evaluated on recorded benchmark datasets and laboratory CCTV feeds. It has not been certified or field-deployed in active military or international border operational sectors.
-
----
-
-## Known Limitations
-
-1. **Camera Angles & Distance**: Extreme steep overhead CCTV angles and small plate resolutions (< 30 pixels height) significantly degrade OCR character legibility.
-2. **Environmental Conditions**: Heavy rain, fog, lens glare, and low-light night scenes require illumination or infrared/thermal imagery.
-3. **Plate Variations**: Non-standard typography, regional script plates, stacked numbers, and damaged plates can lead to partial OCR misreads.
-4. **Single-Camera Scope**: Current tracking is single-camera; multi-camera cross-network re-identification (ReID) is not yet supported.
-
----
-
-## Privacy, Security & Ethical Considerations
-
-- **Opt-in Consented Recognition**: Face recognition is disabled by default and restricted to explicitly enrolled volunteers in controlled tests. No scraped database, public watchlist, demographic inference or unknown-identity risk penalty is implemented. See the [privacy and retention guide](docs/FACE_RECOGNITION.md).
-- **Webcam Exclusion Policy**: Ingestion explicitly rejects desktop and laptop webcams (`0`, `1`, `/dev/video0`) to prevent unauthorized personal camera access and ensure operation only on designated CCTV/IP video sources.
-- **Data Governance**: Surveillance recordings, vehicle crops, and event logs should be protected under organizational data protection standards and applicable surveillance regulations.
-- **Credential Hygiene**: RTSP camera stream URLs with embedded authentication credentials must never be committed to source control; use environment variables or local configurations.
-
----
-
-## Test Suite & Verification
-
-The final regression run passed **405 tests** with one warning identifying
-the unsupported installed CUDA architecture. See [current results](docs/SPRINT_STATUS.md)
-for final counts, additional reliability checks and measured CPU performance.
-
-```bash
-python -m pytest tests -q
-```
-
-```
-405 passed, 1 warning in 12.00s
-```
-
-The test suite validates:
-- Polygonal geometry, Ray-Casting containment, and ground-contact reference points (`test_virtual_fence.py`).
-- Intrusion state machine, temporal debouncing, and event logging (`test_event_logger.py`).
-- Video source ingestion abstraction and explicit webcam rejection (`test_ingestion.py`).
-- Ground-truth evaluation matching and telemetry collection (`test_evaluation.py`).
-- Small-object resolution experiments and tracker buffers (`test_v03_experiments.py`).
-- Plate detection clamping, normalizer regex rules, OCR providers, and processor (`test_anpr_*.py`).
-- Video ANPR pipeline, multi-frame track integration, and annotated video export (`test_v053_anpr_video.py`, `test_v054_annotated_video.py`).
-- Slow RTSP startup, first-frame/read deadlines, retries, worker crashes and cleanup (`test_capture_reliability.py`).
-- Consent, gallery persistence/deletion, rejection, association and identity lifecycle (`test_faces.py`).
-- Deterministic risk and recorded/live module integration (`test_risk.py`, `test_security_integration.py`).
-
----
-
-## Future Roadmap
-
-- [ ] **Multi-Camera Hand-off**: Cross-camera target association and global re-identification (ReID).
-- [ ] **Sensor Fusion**: Thermal (FLIR) and infrared spectrum integration for zero-light perimeter monitoring.
-- [ ] **Edge Hardware Acceleration**: Exporting optimized engines for TensorRT, ONNX Runtime, and OpenVINO for deployment on NVIDIA Jetson and edge gateway appliances.
-- [ ] **Temporal OCR Voting**: Multi-frame consensus voting across track histories to resolve character ambiguities on moving vehicles.
-
----
-
-## Licensing & Third-Party Notices
-
-This checkout contains no project `LICENSE` file; the previous MIT link was unresolved.
-The intended project license should be confirmed before redistribution.
-
-Third-party dependencies and models are subject to their respective upstream licenses:
-- **Ultralytics YOLO**: Licensed under AGPL-3.0 (commercial licensing available from Ultralytics).
-- **EasyOCR**: Licensed under Apache-2.0.
-- **OpenCV**: Licensed under Apache-2.0.
-- **YuNet / SFace**: MIT / Apache-2.0 respectively; exact model sizes, checksums and upstream links are documented in the [face guide](docs/FACE_RECOGNITION.md).
-- **UVH-26, plate checkpoints and datasets**: Retain their original provenance and terms. Their dataset/model licenses were not reverified in this sprint; code licenses do not establish model/data rights.
